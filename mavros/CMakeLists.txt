@@ -353,6 +353,15 @@ if(BUILD_TESTING)
     ${sensor_msgs_TARGETS}
   )
 
+  ament_add_gtest(mavros-plugin-local-position-cov test/test_local_position_covariance.cpp)
+  target_link_libraries(mavros-plugin-local-position-cov
+    mavros
+    ${geometry_msgs_TARGETS}
+    ${mavros_msgs_TARGETS}
+    ${nav_msgs_TARGETS}
+    ${sensor_msgs_TARGETS}
+  )
+
   ament_add_gtest(mavros-plugin-sys-time test/test_sys_time.cpp)
   target_link_libraries(mavros-plugin-sys-time
     mavros

@@ -144,7 +144,8 @@ public:
     p.y = 2.0f;
     p.z = -3.0f;
     p.covariance.fill(0.0f);
-    p.covariance[0] = 0.5f;  // x
+    p.covariance[0] = 0.5f;   // x (North)
+    p.covariance[9] = 0.25f;  // y (East)
     return p;
   }
 
@@ -235,8 +236,10 @@ TEST_F(AttitudeCovarianceTest, odom_gets_the_fcu_orientation_covariance)
   ASSERT_TRUE(odom->wait_for(1));
   const auto o = odom->snapshot().back();
 
-  // Position covariance is unchanged.
-  EXPECT_FLOAT_EQ(o.pose.covariance[0], 0.5);
+  // Position covariance is the NED position block converted to ENU:
+  // ENU x is NED y and ENU y is NED x.
+  EXPECT_FLOAT_EQ(o.pose.covariance[0], 0.25);
+  EXPECT_FLOAT_EQ(o.pose.covariance[7], 0.5);
 
   const auto pose_rot = rotation_diagonal(o.pose.covariance);
   EXPECT_NEAR(pose_rot[0], 0.02, 1e-7);
