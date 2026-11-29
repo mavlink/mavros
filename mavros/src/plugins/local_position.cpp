@@ -16,6 +16,8 @@
  * @{
  */
 
+#include <algorithm>
+#include <cmath>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -42,24 +44,6 @@ using namespace std::placeholders;      // NOLINT
 
 namespace
 {
-//! Rebuild the symmetric 9x9 matrix from MAVLink's upper-right triangle.
-ftf::Covariance9d covariance_from_mavlink(const std::array<float, 45> & covmsg)
-{
-  ftf::Covariance9d cov{};
-  ftf::EigenMapCovariance9d map(cov.data());
-
-  std::size_t k = 0;
-  for (std::size_t row = 0; row < 9; row++) {
-    for (std::size_t col = row; col < 9; col++) {
-      const double value = covmsg[k++];
-      map(row, col) = value;
-      map(col, row) = value;
-    }
-  }
-
-  return cov;
-}
-
 //! Extract the 3x3 diagonal block starting at @a offset.
 ftf::Covariance3d covariance_block(const ftf::Covariance9d & cov, const std::size_t offset)
 {
@@ -68,6 +52,13 @@ ftf::Covariance3d covariance_block(const ftf::Covariance9d & cov, const std::siz
   ftf::EigenMapCovariance3d out(block.data());
   out = in.block<3, 3>(offset, offset);
   return block;
+}
+
+//! A finite block is valid; an all-zero block is ROS's unknown covariance.
+bool covariance_is_finite(const ftf::Covariance3d & cov)
+{
+  return std::all_of(
+    cov.cbegin(), cov.cend(), [](const double value) {return std::isfinite(value);});
 }
 }       // namespace
 
@@ -294,8 +285,9 @@ private:
     auto enu_orientation_msg = uas->data.get_attitude_orientation_enu();
     auto baselink_angular_msg = uas->data.get_attitude_angular_velocity_enu();
     Eigen::Quaterniond enu_orientation; tf2::fromMsg(enu_orientation_msg, enu_orientation);
+    const Eigen::Quaterniond enu_orientation_norm = enu_orientation.normalized();
     auto baselink_linear =
-      ftf::transform_frame_enu_baselink(enu_velocity, enu_orientation.inverse());
+      ftf::transform_frame_enu_baselink(enu_velocity, enu_orientation_norm.inverse());
 
     auto odom = nav_msgs::msg::Odometry();
     odom.header = uas->synchronized_header(frame_id, pos_ned.time_usec);
@@ -306,20 +298,34 @@ private:
     tf2::toMsg(baselink_linear, odom.twist.twist.linear);
     odom.twist.twist.angular = baselink_angular_msg;
 
-    // LOCAL_POSITION_NED_COV is expressed in NED; convert each block to the
-    // frame used by the message it is published in.
-    const auto cov_ned = covariance_from_mavlink(pos_ned.covariance);
-    const auto cov_enu = ftf::transform_frame_ned_enu(cov_ned);
+    // LOCAL_POSITION_NED_COV is expressed in NED; convert it to ENU once and
+    // take the position, velocity and acceleration blocks from that matrix.
+    ftf::Covariance9d cov_ned{};
+    ftf::EigenMapCovariance9d cov_ned_map(cov_ned.data());
+    ftf::mavlink_urt_to_covariance_matrix(pos_ned.covariance, cov_ned_map);
+
+    // MAVLink marks an unknown covariance with NaN in the first element.
+    ftf::Covariance9d cov_enu{};
+    if (!std::isnan(pos_ned.covariance[0])) {
+      cov_enu = ftf::transform_frame_ned_enu(cov_ned);
+    }
 
     ftf::EigenMapCovariance6d pose_cov6(odom.pose.covariance.data());
-    ftf::EigenMapConstCovariance9d cov_enu_map(cov_enu.data());
-    pose_cov6.block<3, 3>(0, 0) = cov_enu_map.block<3, 3>(0, 0);
+    const auto position_cov = covariance_block(cov_enu, 0);
+    if (covariance_is_finite(position_cov)) {
+      pose_cov6.block<3, 3>(0, 0) = ftf::EigenMapConstCovariance3d(position_cov.data());
+    }
 
-    const auto vel_body_cov = ftf::transform_frame_enu_baselink(
-      ftf::transform_frame_ned_enu(covariance_block(cov_ned, 3)), enu_orientation.inverse());
-    ftf::EigenMapCovariance6d twist_cov6(odom.twist.covariance.data());
-    ftf::EigenMapConstCovariance3d vel_body_map(vel_body_cov.data());
-    twist_cov6.block<3, 3>(0, 0) = vel_body_map;
+    const auto velocity_cov_enu = covariance_block(cov_enu, 3);
+    if (covariance_is_finite(velocity_cov_enu)) {
+      const auto velocity_cov_body = ftf::transform_frame_enu_baselink(
+        velocity_cov_enu, enu_orientation_norm.inverse());
+      if (covariance_is_finite(velocity_cov_body)) {
+        ftf::EigenMapCovariance6d twist_cov6(odom.twist.covariance.data());
+        twist_cov6.block<3, 3>(0, 0) =
+          ftf::EigenMapConstCovariance3d(velocity_cov_body.data());
+      }
+    }
 
     // Orientation covariance only when the FCU reports it (ATTITUDE_QUATERNION_COV),
     // rotated from base_link to the world frame of the pose. Otherwise the block
@@ -331,7 +337,7 @@ private:
     }
     if (orientation_cov_flu) {
       const auto world_cov = ftf::transform_frame_baselink_enu(
-        *orientation_cov_flu, enu_orientation);
+        *orientation_cov_flu, enu_orientation_norm);
       ftf::EigenMapCovariance6d pose_cov6(odom.pose.covariance.data());
       pose_cov6.block<3, 3>(3, 3) = ftf::EigenMapConstCovariance3d(world_cov.data());
     }
@@ -379,11 +385,12 @@ private:
         pos_ned.az));
     tf2::toMsg(enu_accel, accel.accel.accel.linear);
 
-    const auto accel_enu_cov =
-      ftf::transform_frame_ned_enu(covariance_block(cov_ned, 6));
+    const auto accel_cov_enu = covariance_block(cov_enu, 6);
     ftf::EigenMapCovariance6d accel_cov6(accel.accel.covariance.data());
-    ftf::EigenMapConstCovariance3d accel_enu_map(accel_enu_cov.data());
-    accel_cov6.block<3, 3>(0, 0) = accel_enu_map;
+    if (covariance_is_finite(accel_cov_enu)) {
+      accel_cov6.block<3, 3>(0, 0) =
+        ftf::EigenMapConstCovariance3d(accel_cov_enu.data());
+    }
 
     local_accel->publish(accel);
   }

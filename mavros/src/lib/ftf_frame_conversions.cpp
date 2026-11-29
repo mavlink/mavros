@@ -279,7 +279,8 @@ Covariance3d transform_frame(const Covariance3d & cov, const Eigen::Quaterniond 
   EigenMapConstCovariance3d cov_in(cov.data());
   EigenMapCovariance3d cov_out(cov_out_.data());
 
-  cov_out = q * cov_in * q.conjugate();
+  const auto q_norm = q.normalized();
+  cov_out = q_norm * cov_in * q_norm.conjugate();
   return cov_out_;
 }
 

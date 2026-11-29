@@ -198,6 +198,32 @@ TEST(FRAME_TF, transform_frame__covariance3x3)
   }
 }
 
+TEST(FRAME_TF, transform_frame__covariance3x3_ignores_quaternion_norm)
+{
+  ftf::Covariance3d input = {{
+    25.0, 0.0, 0.0,
+    0.0, 16.0, 0.0,
+    0.0, 0.0, 36.0
+  }};
+
+  Eigen::Quaterniond q(Eigen::AngleAxisd(M_PI_2, Eigen::Vector3d::UnitZ()));
+  q.coeffs() *= 0.9;
+
+  // A 90 degree yaw swaps x and y; the norm must not scale the result.
+  ftf::Covariance3d expected = {{
+    16.0, 0.0, 0.0,
+    0.0, 25.0, 0.0,
+    0.0, 0.0, 36.0
+  }};
+
+  auto out = ftf::detail::transform_frame(input, q);
+
+  for (size_t idx = 0; idx < expected.size(); idx++) {
+    SCOPED_TRACE(idx);
+    EXPECT_NEAR(expected[idx], out[idx], epsilon);
+  }
+}
+
 TEST(FRAME_TF, transform_frame__covariance6x6)
 {
   ftf::Covariance6d input = {{

@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -143,25 +144,79 @@ TEST_F(LocalPositionCovarianceTest, accel_covariance_is_expressed_in_enu)
   EXPECT_DOUBLE_EQ(a.accel.covariance[14], 81.0) << "ENU z variance must be NED z";
 }
 
-// With the nose pointing East, body x is East and body y is North: the body
-// twist covariance must rotate with the attitude, not copy the NED diagonal.
+// A 45 degree yaw makes the ENU-to-body rotation non-identity and adds
+// off-diagonal terms, so this covers the rotation direction as well.
 TEST_F(LocalPositionCovarianceTest, twist_covariance_is_expressed_in_body_frame)
 {
-  const float s = std::sqrt(0.5f);
-  inject(attitude(s, s));  // yaw +90 deg, nose East
+  inject(attitude(0.92387953f, 0.38268343f));  // yaw +45 deg, nose North-East
   ASSERT_TRUE(imu_data->wait_for(1));
 
   inject(local_position_cov(3000000));
   ASSERT_TRUE(odom->wait_for(1));
   const auto o = odom->snapshot().back();
 
-  // The attitude was applied to the data: North is body +y when the nose is East.
-  EXPECT_NEAR(o.twist.twist.linear.x, 0.0, 1e-6) << "body x (East) velocity";
-  EXPECT_NEAR(o.twist.twist.linear.y, 1.0, 1e-6) << "body y (North) velocity";
+  // North velocity split equally between body x (North-East) and body y (North-West).
+  EXPECT_NEAR(o.twist.twist.linear.x, std::sqrt(0.5), 1e-6) << "body x velocity";
+  EXPECT_NEAR(o.twist.twist.linear.y, std::sqrt(0.5), 1e-6) << "body y velocity";
 
-  EXPECT_DOUBLE_EQ(o.twist.covariance[0], 25.0) << "body x (East) variance";
-  EXPECT_DOUBLE_EQ(o.twist.covariance[7], 16.0) << "body y (North) variance";
-  EXPECT_DOUBLE_EQ(o.twist.covariance[14], 36.0) << "body z (Down) variance";
+  // ENU diag(25,16,36) rotated into base_link FLU at 45 degrees.
+  EXPECT_NEAR(o.twist.covariance[0], 20.5, 1e-6) << "body x variance";
+  EXPECT_NEAR(o.twist.covariance[7], 20.5, 1e-6) << "body y variance";
+  EXPECT_NEAR(o.twist.covariance[14], 36.0, 1e-6) << "body z (Up) variance";
+  EXPECT_NEAR(o.twist.covariance[1], -4.5, 1e-6) << "body xy covariance";
+  EXPECT_NEAR(o.twist.covariance[6], -4.5, 1e-6) << "body yx covariance";
+}
+
+// NaN in covariance[0] means unknown; the marker must not move to [7].
+TEST_F(LocalPositionCovarianceTest, unknown_covariance_is_published_as_unknown)
+{
+  inject(attitude(1.0f, 0.0f));
+
+  auto p = local_position_cov(2000000);
+  p.covariance[0] = std::numeric_limits<float>::quiet_NaN();
+  inject(p);
+
+  ASSERT_TRUE(odom->wait_for(1));
+  const auto o = odom->snapshot().back();
+
+  for (size_t idx = 0; idx < o.pose.covariance.size(); idx++) {
+    EXPECT_TRUE(std::isfinite(o.pose.covariance[idx])) << "pose index " << idx;
+  }
+  for (size_t idx = 0; idx < o.twist.covariance.size(); idx++) {
+    EXPECT_TRUE(std::isfinite(o.twist.covariance[idx])) << "twist index " << idx;
+  }
+  EXPECT_DOUBLE_EQ(o.pose.covariance[0], 0.0);
+  EXPECT_DOUBLE_EQ(o.pose.covariance[7], 0.0);
+
+  ASSERT_TRUE(accel->wait_for(1));
+  const auto a = accel->snapshot().back();
+  for (size_t idx = 0; idx < a.accel.covariance.size(); idx++) {
+    EXPECT_TRUE(std::isfinite(a.accel.covariance[idx])) << "accel index " << idx;
+  }
+}
+
+// A single non-finite velocity element makes the whole twist block unknown.
+TEST_F(LocalPositionCovarianceTest, nonfinite_velocity_block_is_published_as_unknown)
+{
+  inject(attitude(1.0f, 0.0f));
+
+  auto p = local_position_cov(2000000);
+  p.covariance[30] = std::numeric_limits<float>::quiet_NaN();
+  inject(p);
+
+  ASSERT_TRUE(odom->wait_for(1));
+  const auto o = odom->snapshot().back();
+
+  EXPECT_DOUBLE_EQ(o.pose.covariance[0], 4.0);
+  EXPECT_DOUBLE_EQ(o.pose.covariance[7], 1.0);
+
+  for (size_t idx = 0; idx < o.twist.covariance.size(); idx++) {
+    EXPECT_TRUE(std::isfinite(o.twist.covariance[idx])) << "twist index " << idx;
+    EXPECT_DOUBLE_EQ(o.twist.covariance[idx], 0.0) << "twist index " << idx;
+  }
+
+  ASSERT_TRUE(accel->wait_for(1));
+  EXPECT_DOUBLE_EQ(accel->snapshot().back().accel.covariance[0], 64.0);
 }
 
 int main(int argc, char ** argv)
