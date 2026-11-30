@@ -309,6 +309,9 @@ private:
     // Orientation covariance only when the FCU reports it (ATTITUDE_QUATERNION_COV),
     // rotated from base_link to the world frame of the pose. Otherwise the block
     // stays zero. MAVLink attitude messages carry no angular velocity covariance.
+    // NOTE: these are world axes, as nav_msgs/Odometry (and robot_localization)
+    // expect for the pose, while imu ~/data keeps the body axes of sensor_msgs/Imu:
+    // e.g. heading North, the roll and pitch variances trade places between them.
     std::optional<ftf::Covariance3d> orientation_cov_flu;
     {
       std::lock_guard<std::mutex> lock(fcu_cov_mutex);

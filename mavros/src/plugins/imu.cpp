@@ -264,7 +264,7 @@ private:
       orientation_cov_frd = fcu_orientation_cov_frd;
     }
     if (orientation_cov_frd) {
-      // FCU attitude covariance: aircraft axes for NED msg, base_link axes for ENU msg
+      // FCU covariance, body axes: aircraft for NED, base_link for ENU (odom: world axes)
       imu_ned_msg.orientation_covariance = *orientation_cov_frd;
       imu_enu_msg.orientation_covariance =
         ftf::transform_frame_aircraft_baselink(*orientation_cov_frd);
