@@ -15,6 +15,8 @@
  */
 
 #include <algorithm>
+#include <cmath>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -50,6 +52,8 @@ public:
   : Plugin(uas_, "wheel_odometry"),
     odom_mode(OM::NONE),
     count(0),
+    wheels_declared(false),
+    geometry_valid(false),
     raw_send(false),
     twist_send(false),
     tf_send(false),
@@ -65,6 +69,7 @@ public:
     //! Publish raw wheel RPM and distance data.
     node_declare_and_watch_parameter(
       "send_raw", false, [&](const rclcpp::Parameter & p) {
+        std::lock_guard<std::mutex> lock(mutex);
         raw_send = p.as_bool();
 
         if (raw_send) {
@@ -81,63 +86,75 @@ public:
     //! Number of wheels used for odometry computation.
     node_declare_and_watch_parameter(
       "count", 2, [&](const rclcpp::Parameter & p) {
+        std::lock_guard<std::mutex> lock(mutex);
         int count_ = p.as_int();
         count = std::max(2, count_);    // bound check
+        check_wheel_geometry();
       });
 
     //! Use wheel RPM (true) or cumulative distance (false) for odometry.
     node_declare_and_watch_parameter(
       "use_rpm", false, [&](const rclcpp::Parameter & p) {
+        std::lock_guard<std::mutex> lock(mutex);
         bool use_rpm = p.as_bool();
         if (use_rpm) {
           odom_mode = OM::RPM;
         } else {
           odom_mode = OM::DIST;
         }
+        check_wheel_geometry();   // radiuses are only used with RPM
       });
 
     // Odometry params
     //! Publish TwistWithCovarianceStamped instead of Odometry.
     node_declare_and_watch_parameter(
       "send_twist", false, [&](const rclcpp::Parameter & p) {
+        std::lock_guard<std::mutex> lock(mutex);
         twist_send = p.as_bool();
       });
 
     //! Frame id for published odometry.
     node_declare_and_watch_parameter(
       "frame_id", uas_->get_odom_frame_id(), [&](const rclcpp::Parameter & p) {
+        std::lock_guard<std::mutex> lock(mutex);
         frame_id = p.as_string();
       });
 
     //! Child frame id for published odometry.
     node_declare_and_watch_parameter(
       "child_frame_id", uas_->get_base_link_frame_id(), [&](const rclcpp::Parameter & p) {
-        frame_id = p.as_string();
+        std::lock_guard<std::mutex> lock(mutex);
+        child_frame_id = p.as_string();
       });
 
     //! Wheel velocity measurement error (std) [m/s].
     node_declare_and_watch_parameter(
       "vel_error", 0.1, [&](const rclcpp::Parameter & p) {
+        std::lock_guard<std::mutex> lock(mutex);
         double vel_error = p.as_double();
         vel_cov = vel_error * vel_error;       // std -> cov
+        rtwist_cov.setZero();                  // recompute with the new error
       });
 
     // TF subsection
     //! TF frame id for published odometry.
     node_declare_and_watch_parameter(
       "tf.frame_id", uas_->get_odom_frame_id(), [&](const rclcpp::Parameter & p) {
+        std::lock_guard<std::mutex> lock(mutex);
         tf_frame_id = p.as_string();
       });
 
     //! TF child frame id for published odometry.
     node_declare_and_watch_parameter(
       "tf.child_frame_id", uas_->get_base_link_frame_id(), [&](const rclcpp::Parameter & p) {
+        std::lock_guard<std::mutex> lock(mutex);
         tf_child_frame_id = p.as_string();
       });
 
     //! Enable publishing odometry transform to TF.
     node_declare_and_watch_parameter(
       "tf.send", false, [&](const rclcpp::Parameter & p) {
+        std::lock_guard<std::mutex> lock(mutex);
         tf_send = p.as_bool();
       });
 
@@ -152,71 +169,45 @@ public:
 
       node_declare_and_watch_parameter(
         utils::format("wheel%i.x", wi), 0.0, [wi, this](const rclcpp::Parameter & p) {
+          std::lock_guard<std::mutex> lock(mutex);
           wheel_offset[wi][0] = p.as_double();
+          check_wheel_geometry();
         });
       //! Wheel Y offset from vehicle origin [m].
       node_declare_and_watch_parameter(
         utils::format("wheel%i.y", wi), 0.0, [wi, this](const rclcpp::Parameter & p) {
+          std::lock_guard<std::mutex> lock(mutex);
           wheel_offset[wi][1] = p.as_double();
+          check_wheel_geometry();
         });
       //! Wheel radius [m].
       node_declare_and_watch_parameter(
         utils::format("wheel%i.radius", wi), 0.05, [wi, this](const rclcpp::Parameter & p) {
+          std::lock_guard<std::mutex> lock(mutex);
           wheel_radius[wi] = p.as_double();
+          check_wheel_geometry();
         });
     }
 
-#if 0  // TODO(vooon): port this
-    // Check for all wheels specified
-    if (wheel_offset.size() >= count) {
-      // Duplicate 1st wheel if only one is available.
-      // This generalizes odometry computations for 1- and 2-wheels configurations.
-      if (wheel_radius.size() == 1) {
-        wheel_offset.resize(2);
-        wheel_radius.resize(2);
-        wheel_offset[1].x() = wheel_offset[0].x();
-        // make separation non-zero to avoid div-by-zero
-        wheel_offset[1].y() = wheel_offset[0].y() + 1.0;
-        wheel_radius[1] = wheel_radius[0];
+    // All wheels are declared now: validate the geometry, and again on every change.
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      wheels_declared = true;
+      check_wheel_geometry();
+      if (!geometry_valid) {
+        RCLCPP_WARN(
+          get_logger(), "WO: Wheel geometry is invalid, odometry is disabled until it is fixed.");
       }
-
-      // Check for non-zero wheel separation (first two wheels)
-      double separation = std::abs(wheel_offset[1].y() - wheel_offset[0].y());
-      if (separation < 1.e-5) {
-        odom_mode = OM::NONE;
-        ROS_WARN_NAMED(
-          "wo", "WO: Separation between the first two wheels is too small (%f).",
-          separation);
-      }
-
-      // Check for reasonable radiuses
-      for (int i = 0; i < wheel_radius.size(); i++) {
-        if (wheel_radius[i] <= 1.e-5) {
-          odom_mode = OM::NONE;
-          ROS_WARN_NAMED("wo", "WO: Wheel #%i has incorrect radius (%f).", i, wheel_radius[i]);
-        }
-      }
-    } else {
-      odom_mode = OM::NONE;
-      ROS_WARN_NAMED(
-        "wo", "WO: Not all wheels have parameters specified (%lu/%i).",
-        wheel_offset.size(), count);
     }
-#endif
 
-    // Advertise topics
-    if (odom_mode != OM::NONE) {
-      if (twist_send) {
-        //! Publish computed wheel odometry as TwistWithCovarianceStamped.
-        twist_pub = node->create_publisher<geometry_msgs::msg::TwistWithCovarianceStamped>(
-          "~/velocity", 10);
-      } else {
-        //! Publish computed wheel odometry as nav_msgs/Odometry.
-        odom_pub = node->create_publisher<nav_msgs::msg::Odometry>("~/odom", 10);
-      }
+    // Advertise topics (the use_rpm callback always sets RPM or DIST mode)
+    if (twist_send) {
+      //! Publish computed wheel odometry as TwistWithCovarianceStamped.
+      twist_pub = node->create_publisher<geometry_msgs::msg::TwistWithCovarianceStamped>(
+        "~/velocity", 10);
     } else {
-      // No-odometry warning
-      RCLCPP_WARN(get_logger(), "WO: No odometry computations will be performed.");
+      //! Publish computed wheel odometry as nav_msgs/Odometry.
+      odom_pub = node->create_publisher<nav_msgs::msg::Odometry>("~/odom", 10);
     }
   }
 
@@ -243,7 +234,12 @@ private:
   };
   OM odom_mode;       //!< odometry computation mode
 
+  //! Protects the state below: parameter callbacks run concurrently with message handlers.
+  std::mutex mutex;
+
   int count;                    //!< requested number of wheels to compute odometry
+  bool wheels_declared;         //!< all wheelX.* parameters are declared
+  bool geometry_valid;          //!< wheel geometry is usable for odometry computation
   bool raw_send;                //!< send wheel's RPM and cumulative distance
   std::vector<Eigen::Vector2d> wheel_offset;       //!< wheel x,y offsets (m,NED)
   std::vector<double> wheel_radius;       //!< wheel radiuses (m)
@@ -279,6 +275,60 @@ private:
     // ]]]
     return a.w() == b.w() && a.x() == b.x() && a.y() == b.y() && a.z() == b.z();
     // [[[end]]] (sum: rzxUyfLFJc)
+  }
+
+  /**
+   * @brief Check that the wheel geometry can be used for odometry. Caller holds mutex.
+   * Every used wheel must have its parameters declared, the first two wheels
+   * (used by the differential drive model) need finite offsets and a non-zero y
+   * separation, and with RPM measurements every used wheel needs a finite,
+   * positive radius. Odometry is not computed until this passes.
+   */
+  void check_wheel_geometry()
+  {
+    if (!wheels_declared) {
+      return;
+    }
+
+    bool valid = true;
+    if (wheel_offset.size() < static_cast<size_t>(count) || wheel_offset.size() < 2) {
+      valid = false;
+      RCLCPP_WARN(
+        get_logger(), "WO: Not all wheels have parameters specified (%zu/%i).",
+        wheel_offset.size(), count);
+    } else {
+      // Finite offsets and non-zero separation for the first two wheels.
+      // NaN fails every comparison, so check for it explicitly.
+      const bool offsets_finite = wheel_offset[0].allFinite() && wheel_offset[1].allFinite();
+      const double separation = std::abs(wheel_offset[1].y() - wheel_offset[0].y());
+      if (!offsets_finite || !(separation >= 1.e-5)) {
+        valid = false;
+        RCLCPP_WARN(
+          get_logger(), "WO: Separation between the first two wheels is invalid (%f).",
+          separation);
+      }
+
+      // Radiuses only convert RPM to distance, and only used wheels matter.
+      if (odom_mode == OM::RPM) {
+        for (int i = 0; i < count; i++) {
+          const double radius = wheel_radius[i];
+          if (!std::isfinite(radius) || radius <= 1.e-5) {
+            valid = false;
+            RCLCPP_WARN(get_logger(), "WO: Wheel #%i has incorrect radius (%f).", i, radius);
+          }
+        }
+      }
+    }
+
+    if (!valid && geometry_valid) {
+      RCLCPP_WARN(get_logger(), "WO: Odometry computation is disabled until fixed.");
+    } else if (valid && !geometry_valid) {
+      RCLCPP_INFO(get_logger(), "WO: Wheel geometry is valid, odometry enabled.");
+    }
+    geometry_valid = valid;
+
+    // The twist covariance depends on the geometry: recompute it on the next update.
+    rtwist_cov.setZero();
   }
 
   /**
@@ -547,10 +597,11 @@ private:
     rclcpp::Time time_pub)
   {
     // Initial measurement
-    if (time_prev == rclcpp::Time(0)) {
+    // NOTE: compare nanoseconds, rclcpp::Time can't be compared across clock types
+    //       (RPM is stamped with node time, WHEEL_DISTANCE with FCU time).
+    if (time_prev.nanoseconds() == 0) {
       count_meas = measurement.size();
       measurement_prev.resize(count_meas);
-      count = std::min(count, count_meas);  // don't try to use more wheels than we have
     } else if (time == time_prev) {
       // Same time stamp (messages are generated by FCU more often than the wheel state updated)
       return;
@@ -565,37 +616,43 @@ private:
       // Compute odometry
       double dt = (time - time_prev).seconds();     // Time since previous measurement (s)
 
-      // Distance traveled by each wheel since last measurement.
-      // Reserve for at least 2 wheels.
-      std::vector<double> distance(std::max(2, count));
-      // Compute using RPM-s
-      if (rpm) {
-        for (int i = 0; i < count; i++) {
-          // RPM -> speed (m/s)
-          double RPM_2_SPEED = wheel_radius[i] * 2.0 * M_PI / 60.0;
-          // Mean RPM during last dt seconds
-          double rpm = 0.5 * (measurement[i] + measurement_prev[i]);
-          distance[i] = rpm * RPM_2_SPEED * dt;
+      // Update and publish odometry only with a valid wheel geometry: it
+      // guarantees parameters for count wheels and a non-zero separation
+      // (update_odometry_diffdrive() divides by it). The measurement is still
+      // stored below, so a later fix does not integrate one big jump.
+      if (geometry_valid) {
+        // Don't try to use more wheels than we have, also if count was raised at runtime.
+        const int used = std::min(count, count_meas);
+
+        // Distance traveled by each wheel since last measurement.
+        // Reserve for at least 2 wheels.
+        std::vector<double> distance(std::max(2, used));
+        // Compute using RPM-s
+        if (rpm) {
+          for (int i = 0; i < used; i++) {
+            // RPM -> speed (m/s)
+            double RPM_2_SPEED = wheel_radius[i] * 2.0 * M_PI / 60.0;
+            // Mean RPM during last dt seconds
+            double rpm = 0.5 * (measurement[i] + measurement_prev[i]);
+            distance[i] = rpm * RPM_2_SPEED * dt;
+          }
+        } else {
+          // Compute using cumulative distances
+          for (int i = 0; i < used; i++) {
+            distance[i] = measurement[i] - measurement_prev[i];
+          }
         }
-      } else {
-        // Compute using cumulative distances
-        for (int i = 0; i < count; i++) {
-          distance[i] = measurement[i] - measurement_prev[i];
+
+        // Make distance of the 2nd wheel equal to that of the 1st one
+        // if requested or only one is available.
+        // This generalizes odometry computations for 1- and 2-wheels configurations.
+        if (used == 1) {
+          distance[1] = distance[0];
         }
+
+        update_odometry(distance, dt);
+        publish_odometry(time_pub);
       }
-
-      // Make distance of the 2nd wheel equal to that of the 1st one
-      // if requested or only one is available.
-      // This generalizes odometry computations for 1- and 2-wheels configurations.
-      if (count == 1) {
-        distance[1] = distance[0];
-      }
-
-      // Update odometry
-      update_odometry(distance, dt);
-
-      // Publish odometry
-      publish_odometry(time_pub);
     }
 
     // Time step
@@ -616,6 +673,8 @@ private:
     mavlink::ardupilotmega::msg::RPM & rpm,
     plugin::filter::SystemAndOk filter [[maybe_unused]])
   {
+    std::lock_guard<std::mutex> lock(mutex);
+
     // Get ROS timestamp of the message
     auto timestamp = node->now();
 
@@ -653,6 +712,8 @@ private:
     if (wheel_dist.count == 0) {
       return;
     }
+
+    std::lock_guard<std::mutex> lock(mutex);
 
     // count comes from the wire, bound it to the distance array size
     const size_t count = std::min<size_t>(wheel_dist.count, wheel_dist.distance.max_size());

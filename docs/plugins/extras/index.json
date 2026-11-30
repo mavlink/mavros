@@ -3157,7 +3157,7 @@
       {
         "name": "~/rpm",
         "type_name": "mavros_msgs::msg::WheelOdomStamped",
-        "line": 72,
+        "line": 77,
         "description": "Publish raw wheel RPM from MAVLink RPM.",
         "qos": {
           "kind": "inline",
@@ -3167,7 +3167,7 @@
       {
         "name": "~/distance",
         "type_name": "mavros_msgs::msg::WheelOdomStamped",
-        "line": 74,
+        "line": 79,
         "description": "Publish raw wheel distances from MAVLink WHEEL_DISTANCE.",
         "qos": {
           "kind": "inline",
@@ -3177,7 +3177,7 @@
       {
         "name": "~/velocity",
         "type_name": "geometry_msgs::msg::TwistWithCovarianceStamped",
-        "line": 211,
+        "line": 206,
         "description": "Publish computed wheel odometry as TwistWithCovarianceStamped.",
         "qos": {
           "kind": "inline",
@@ -3187,7 +3187,7 @@
       {
         "name": "~/odom",
         "type_name": "nav_msgs::msg::Odometry",
-        "line": 215,
+        "line": 210,
         "description": "Publish computed wheel odometry as nav_msgs/Odometry.",
         "qos": {
           "kind": "inline",
@@ -3202,91 +3202,91 @@
       {
         "name": "send_raw",
         "type_name": "bool",
-        "line": 66,
+        "line": 70,
         "default_value": "false",
         "description": "General params Publish raw wheel RPM and distance data."
       },
       {
         "name": "count",
         "type_name": "integer",
-        "line": 82,
+        "line": 87,
         "default_value": "2",
         "description": "Number of wheels used for odometry computation."
       },
       {
         "name": "use_rpm",
         "type_name": "bool",
-        "line": 89,
+        "line": 96,
         "default_value": "false",
         "description": "Use wheel RPM (true) or cumulative distance (false) for odometry."
       },
       {
         "name": "send_twist",
         "type_name": "bool",
-        "line": 101,
+        "line": 110,
         "default_value": "false",
         "description": "Odometry params Publish TwistWithCovarianceStamped instead of Odometry."
       },
       {
         "name": "frame_id",
         "type_name": "",
-        "line": 107,
+        "line": 117,
         "default_value": "uas_->get_odom_frame_id()",
         "description": "Frame id for published odometry."
       },
       {
         "name": "child_frame_id",
         "type_name": "",
-        "line": 113,
+        "line": 124,
         "default_value": "uas_->get_base_link_frame_id()",
         "description": "Child frame id for published odometry."
       },
       {
         "name": "vel_error",
         "type_name": "double",
-        "line": 119,
+        "line": 131,
         "default_value": "0.1",
         "description": "Wheel velocity measurement error (std) [m/s]."
       },
       {
         "name": "tf.frame_id",
         "type_name": "",
-        "line": 127,
+        "line": 141,
         "default_value": "uas_->get_odom_frame_id()",
         "description": "TF subsection TF frame id for published odometry."
       },
       {
         "name": "tf.child_frame_id",
         "type_name": "",
-        "line": 133,
+        "line": 148,
         "default_value": "uas_->get_base_link_frame_id()",
         "description": "TF child frame id for published odometry."
       },
       {
         "name": "tf.send",
         "type_name": "bool",
-        "line": 139,
+        "line": 155,
         "default_value": "false",
         "description": "Enable publishing odometry transform to TF."
       },
       {
         "name": "utils::format(\"wheel%i.x\", wi)",
         "type_name": "double",
-        "line": 153,
+        "line": 170,
         "default_value": "0.0",
         "description": "Build the string in the form \"wheelX\", where X is the wheel number. Check if we have \"wheelX\" parameter. Indices starts from 0 and should increase without gaps."
       },
       {
         "name": "utils::format(\"wheel%i.y\", wi)",
         "type_name": "double",
-        "line": 158,
+        "line": 177,
         "default_value": "0.0",
         "description": "Wheel Y offset from vehicle origin [m]."
       },
       {
         "name": "utils::format(\"wheel%i.radius\", wi)",
         "type_name": "double",
-        "line": 163,
+        "line": 184,
         "default_value": "0.05",
         "description": "Wheel radius [m]."
       }
@@ -3298,7 +3298,7 @@
         "message_name": "RPM",
         "msg_id_expr": "mavlink::ardupilotmega::msg::RPM::MSG_ID",
         "dialect": "ardupilotmega",
-        "line": 614,
+        "line": 671,
         "msg_id": 226
       },
       {
@@ -3307,7 +3307,7 @@
         "message_name": "WHEEL_DISTANCE",
         "msg_id_expr": "mavlink::common::msg::WHEEL_DISTANCE::MSG_ID",
         "dialect": "common",
-        "line": 647,
+        "line": 706,
         "msg_id": 9000
       }
     ],
