@@ -29,6 +29,7 @@
 #include "mavros/mavros_uas.hpp"
 #include "mavros/plugin_filter.hpp"
 #include "mavros_msgs/msg/state.hpp"
+#include "test_geoid_dataset.hpp"
 
 using ::testing::_;
 using ::testing::Return;
@@ -123,6 +124,7 @@ public:
   {
     // std::cout << "init" << std::endl;
     rclcpp::init(0, nullptr);
+    skip_without_geoid_dataset();
   }
 
   ~TestUAS()

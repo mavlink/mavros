@@ -40,6 +40,7 @@
 #include "mavros/mavros_uas.hpp"
 #include "mavros/plugin.hpp"
 #include "mavros_msgs/msg/mavlink.hpp"
+#include "test_geoid_dataset.hpp"
 
 using namespace std::chrono_literals;  // NOLINT
 
@@ -59,7 +60,10 @@ public:
     }
   }
 
-  TestUAS() = default;
+  TestUAS()
+  {
+    skip_without_geoid_dataset();
+  }
 
   ~TestUAS() override
   {
