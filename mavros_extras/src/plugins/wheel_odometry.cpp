@@ -382,7 +382,7 @@ private:
       auto twist_cov_t = geometry_msgs::msg::TwistWithCovarianceStamped();
       // header
       twist_cov_t.header.stamp = time;
-      twist_cov_t.header.frame_id = frame_id;
+      twist_cov_t.header.frame_id = child_frame_id;
       // twist
       twist_cov_t.twist = twist_cov;
       // publish
