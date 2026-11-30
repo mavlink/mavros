@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -26,6 +27,29 @@ using mavros::uas::TopicCapture;
 using mavros::uas::UAS;
 using mavlink::common::msg::ATTITUDE_QUATERNION_COV;
 using mavlink::common::msg::LOCAL_POSITION_NED_COV;
+
+namespace
+{
+
+//! Index of (row, col) in a 9x9 covariance packed as a MAVLink upper-right triangle.
+size_t urt9(size_t row, size_t col)
+{
+  const size_t i = std::max(row, col);
+  const size_t j = std::min(row, col);
+  size_t idx = 0;
+  for (size_t k = 0; k < j; ++k) {
+    idx += 9 - k;
+  }
+  return idx + (i - j);
+}
+
+//! Element (row, col) of a row-major 6x6 covariance.
+double at6(const std::array<double, 36> & cov, size_t row, size_t col)
+{
+  return cov[row * 6 + col];
+}
+
+}  // namespace
 
 class LocalPositionCovarianceTest : public TestUAS
 {
@@ -90,6 +114,28 @@ public:
       0.0f, 0.0f, 0.01f,
     };
     return a;
+  }
+
+  //! Store a level ENU attitude heading @a yaw rad from East, scaled to @a norm.
+  void set_attitude_enu(double yaw, double norm = 1.0)
+  {
+    sensor_msgs::msg::Imu imu;
+    imu.orientation.z = norm * std::sin(yaw / 2.0);
+    imu.orientation.w = norm * std::cos(yaw / 2.0);
+    uas->data.update_attitude_imu_enu(imu);
+  }
+
+  /**
+   * local_position_cov() plus an x/z (0.7), vx/vz (0.3) and ax/az (0.2)
+   * correlation that the z sign flip of NED -> ENU must negate.
+   */
+  static LOCAL_POSITION_NED_COV correlated_cov(uint64_t time_usec)
+  {
+    auto p = local_position_cov(time_usec);
+    p.covariance[urt9(0, 2)] = 0.7f;   // x/z
+    p.covariance[urt9(3, 5)] = 0.3f;   // vx/vz
+    p.covariance[urt9(6, 8)] = 0.2f;   // ax/az
+    return p;
   }
 
   static LOCAL_POSITION_NED_COV local_position_cov(uint64_t time_usec)
@@ -220,6 +266,62 @@ TEST_F(LocalPositionCovarianceTest, nonfinite_velocity_block_is_published_as_unk
 
   ASSERT_TRUE(accel->wait_for(1));
   EXPECT_DOUBLE_EQ(accel->snapshot().back().accel.covariance[0], 64.0);
+}
+
+// NED x/y swap to ENU y/x, and z changes sign: x/z becomes -(y/z).
+TEST_F(LocalPositionCovarianceTest, position_off_diagonal_terms_are_rotated_to_enu)
+{
+  set_attitude_enu(0.0);
+  inject(correlated_cov(2000000));
+
+  ASSERT_TRUE(odom->wait_for(1));
+  const auto cov = odom->snapshot().back().pose.covariance;
+  EXPECT_NEAR(at6(cov, 1, 2), -0.7, 1e-6);
+  EXPECT_NEAR(at6(cov, 2, 1), -0.7, 1e-6);
+  EXPECT_DOUBLE_EQ(at6(cov, 0, 2), 0.0);
+  EXPECT_DOUBLE_EQ(at6(cov, 0, 1), 0.0);
+}
+
+TEST_F(LocalPositionCovarianceTest, accel_off_diagonal_terms_are_rotated_to_enu)
+{
+  set_attitude_enu(0.0);
+  inject(correlated_cov(2000000));
+
+  ASSERT_TRUE(accel->wait_for(1));
+  const auto cov = accel->snapshot().back().accel.covariance;
+  EXPECT_NEAR(at6(cov, 1, 2), -0.2, 1e-6);
+  EXPECT_NEAR(at6(cov, 2, 1), -0.2, 1e-6);
+  EXPECT_DOUBLE_EQ(at6(cov, 0, 2), 0.0);
+}
+
+// Heading North, body x is North: the vx/vz term follows the vehicle.
+TEST_F(LocalPositionCovarianceTest, twist_off_diagonal_terms_follow_the_vehicle)
+{
+  set_attitude_enu(M_PI / 2.0);
+  inject(correlated_cov(2000000));
+
+  ASSERT_TRUE(odom->wait_for(1));
+  const auto cov = odom->snapshot().back().twist.covariance;
+  EXPECT_NEAR(at6(cov, 0, 0), 16.0, 1e-6);   // body x = North = NED vx
+  EXPECT_NEAR(at6(cov, 1, 1), 25.0, 1e-6);   // body y = West
+  EXPECT_NEAR(at6(cov, 2, 2), 36.0, 1e-6);
+  EXPECT_NEAR(at6(cov, 0, 2), -0.3, 1e-6);
+  EXPECT_NEAR(at6(cov, 1, 2), 0.0, 1e-6);
+}
+
+// A non-unit attitude quaternion rotates the covariance like the unit one,
+// instead of scaling it.
+TEST_F(LocalPositionCovarianceTest, non_unit_attitude_quaternion_is_normalized)
+{
+  set_attitude_enu(M_PI / 2.0, 2.0);
+  inject(correlated_cov(2000000));
+
+  ASSERT_TRUE(odom->wait_for(1));
+  const auto cov = odom->snapshot().back().twist.covariance;
+  EXPECT_NEAR(at6(cov, 0, 0), 16.0, 1e-6);   // as in twist_off_diagonal_terms_follow_the_vehicle
+  EXPECT_NEAR(at6(cov, 1, 1), 25.0, 1e-6);
+  EXPECT_NEAR(at6(cov, 2, 2), 36.0, 1e-6);
+  EXPECT_NEAR(at6(cov, 0, 2), -0.3, 1e-6);
 }
 
 int main(int argc, char ** argv)
