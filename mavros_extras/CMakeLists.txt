@@ -255,6 +255,7 @@ if(BUILD_TESTING)
       target_link_libraries(${name}
         ${geometry_msgs_TARGETS}
         ${mavros_msgs_TARGETS}
+        ${nav_msgs_TARGETS}
         ${sensor_msgs_TARGETS}
         ${std_msgs_TARGETS}
         diagnostic_updater::diagnostic_updater
