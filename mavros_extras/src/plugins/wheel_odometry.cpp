@@ -597,7 +597,9 @@ private:
     rclcpp::Time time_pub)
   {
     // Initial measurement
-    if (time_prev == rclcpp::Time(0)) {
+    // NOTE: compare nanoseconds, rclcpp::Time can't be compared across clock types
+    //       (RPM is stamped with node time, WHEEL_DISTANCE with FCU time).
+    if (time_prev.nanoseconds() == 0) {
       count_meas = measurement.size();
       measurement_prev.resize(count_meas);
     } else if (time == time_prev) {
