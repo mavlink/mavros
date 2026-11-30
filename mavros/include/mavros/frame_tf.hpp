@@ -542,6 +542,32 @@ inline void mavlink_urt_to_covariance_matrix(const std::array<float, ARR_SIZE> &
 }
 
 /**
+ * @brief Extract the 3x3 diagonal block of a 9x9 covariance starting at @a offset.
+ *
+ * E.g. LOCAL_POSITION_NED_COV: position at 0, velocity at 3, acceleration at 6.
+ */
+inline Covariance3d covariance_block(const Covariance9d & cov, const std::size_t offset)
+{
+  rcpputils::assert_true(offset <= 6, "frame_tf: covariance block offset out of range");
+
+  Covariance3d block{};
+  EigenMapConstCovariance9d in(cov.data());
+  EigenMapCovariance3d out(block.data());
+  out = in.block<3, 3>(offset, offset);
+  return block;
+}
+
+/**
+ * @brief Check that every element of a covariance is finite (no NaN or Inf).
+ */
+template<class T>
+inline bool covariance_is_finite(const T & cov)
+{
+  return std::all_of(
+    cov.cbegin(), cov.cend(), [](const double value) {return std::isfinite(value);});
+}
+
+/**
  * @brief Convert a MAVLink attitude covariance to Covariance3d.
  *
  * MAVLink (e.g. ATTITUDE_QUATERNION_COV.covariance) sends a row-major 3x3 matrix
