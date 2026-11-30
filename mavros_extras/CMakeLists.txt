@@ -270,6 +270,8 @@ if(BUILD_TESTING)
       )
     endfunction()
 
+    mavros_extras_add_plugin_test(mavros-extras-plugin-wheel-odometry
+      test/test_wheel_odometry.cpp)
     mavros_extras_add_plugin_test(mavros-extras-plugin-optical-flow test/test_optical_flow.cpp)
     mavros_extras_add_plugin_test(mavros-extras-plugin-vision-pose
       test/test_vision_pose_estimate.cpp)
