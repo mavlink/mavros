@@ -112,7 +112,7 @@ public:
     //! Child frame id for published odometry.
     node_declare_and_watch_parameter(
       "child_frame_id", uas_->get_base_link_frame_id(), [&](const rclcpp::Parameter & p) {
-        frame_id = p.as_string();
+        child_frame_id = p.as_string();
       });
 
     //! Wheel velocity measurement error (std) [m/s].
