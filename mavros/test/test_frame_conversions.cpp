@@ -326,6 +326,38 @@ TEST(FRAME_TF, course_over_ground_clockwise_from_north)
     ftf::course_over_ground_cdeg(Eigen::Vector3d(0.0, -1.0, 0.0)), 27000);
 }
 
+TEST(FRAME_TF, covariance_block)
+{
+  ftf::Covariance9d input{};
+  for (size_t idx = 0; idx < input.size(); idx++) {
+    input[idx] = static_cast<double>(idx);
+  }
+
+  // Row-major 9x9: element (row, col) is row * 9 + col.
+  const auto velocity = ftf::covariance_block(input, 3);
+  for (size_t row = 0; row < 3; row++) {
+    for (size_t col = 0; col < 3; col++) {
+      SCOPED_TRACE(row * 3 + col);
+      EXPECT_EQ(velocity[row * 3 + col], input[(row + 3) * 9 + (col + 3)]);
+    }
+  }
+
+  EXPECT_EQ(ftf::covariance_block(input, 0)[0], 0.0);
+  EXPECT_EQ(ftf::covariance_block(input, 6)[8], 80.0);
+}
+
+TEST(FRAME_TF, covariance_is_finite)
+{
+  ftf::Covariance3d cov{};
+  EXPECT_TRUE(ftf::covariance_is_finite(cov));
+
+  cov[5] = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_FALSE(ftf::covariance_is_finite(cov));
+
+  cov[5] = std::numeric_limits<double>::infinity();
+  EXPECT_FALSE(ftf::covariance_is_finite(cov));
+}
+
 TEST(FRAME_TF, mavlink_to_attitude_covariance__valid)
 {
   const std::array<float, 9> msg = {

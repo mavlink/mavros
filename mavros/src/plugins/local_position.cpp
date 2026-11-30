@@ -16,7 +16,6 @@
  * @{
  */
 
-#include <algorithm>
 #include <cmath>
 #include <mutex>
 #include <optional>
@@ -41,26 +40,6 @@ namespace mavros
 namespace std_plugins
 {
 using namespace std::placeholders;      // NOLINT
-
-namespace
-{
-//! Extract the 3x3 diagonal block starting at @a offset.
-ftf::Covariance3d covariance_block(const ftf::Covariance9d & cov, const std::size_t offset)
-{
-  ftf::Covariance3d block{};
-  ftf::EigenMapConstCovariance9d in(cov.data());
-  ftf::EigenMapCovariance3d out(block.data());
-  out = in.block<3, 3>(offset, offset);
-  return block;
-}
-
-//! A finite block is valid; an all-zero block is ROS's unknown covariance.
-bool covariance_is_finite(const ftf::Covariance3d & cov)
-{
-  return std::all_of(
-    cov.cbegin(), cov.cend(), [](const double value) {return std::isfinite(value);});
-}
-}       // namespace
 
 /**
  * @brief Local position plugin.
@@ -311,16 +290,16 @@ private:
     }
 
     ftf::EigenMapCovariance6d pose_cov6(odom.pose.covariance.data());
-    const auto position_cov = covariance_block(cov_enu, 0);
-    if (covariance_is_finite(position_cov)) {
+    const auto position_cov = ftf::covariance_block(cov_enu, 0);
+    if (ftf::covariance_is_finite(position_cov)) {
       pose_cov6.block<3, 3>(0, 0) = ftf::EigenMapConstCovariance3d(position_cov.data());
     }
 
-    const auto velocity_cov_enu = covariance_block(cov_enu, 3);
-    if (covariance_is_finite(velocity_cov_enu)) {
+    const auto velocity_cov_enu = ftf::covariance_block(cov_enu, 3);
+    if (ftf::covariance_is_finite(velocity_cov_enu)) {
       const auto velocity_cov_body = ftf::transform_frame_enu_baselink(
         velocity_cov_enu, enu_orientation_norm.inverse());
-      if (covariance_is_finite(velocity_cov_body)) {
+      if (ftf::covariance_is_finite(velocity_cov_body)) {
         ftf::EigenMapCovariance6d twist_cov6(odom.twist.covariance.data());
         twist_cov6.block<3, 3>(0, 0) =
           ftf::EigenMapConstCovariance3d(velocity_cov_body.data());
@@ -385,9 +364,9 @@ private:
         pos_ned.az));
     tf2::toMsg(enu_accel, accel.accel.accel.linear);
 
-    const auto accel_cov_enu = covariance_block(cov_enu, 6);
+    const auto accel_cov_enu = ftf::covariance_block(cov_enu, 6);
     ftf::EigenMapCovariance6d accel_cov6(accel.accel.covariance.data());
-    if (covariance_is_finite(accel_cov_enu)) {
+    if (ftf::covariance_is_finite(accel_cov_enu)) {
       accel_cov6.block<3, 3>(0, 0) =
         ftf::EigenMapConstCovariance3d(accel_cov_enu.data());
     }

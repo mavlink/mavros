@@ -182,16 +182,19 @@ TEST_F(LocalPositionCovarianceTest, unknown_covariance_is_published_as_unknown)
   for (size_t idx = 0; idx < o.pose.covariance.size(); idx++) {
     EXPECT_TRUE(std::isfinite(o.pose.covariance[idx])) << "pose index " << idx;
   }
+  // The marker covers the whole message: velocity and acceleration blocks are
+  // unknown too, even though their own elements are finite.
   for (size_t idx = 0; idx < o.twist.covariance.size(); idx++) {
-    EXPECT_TRUE(std::isfinite(o.twist.covariance[idx])) << "twist index " << idx;
+    EXPECT_DOUBLE_EQ(o.twist.covariance[idx], 0.0) << "twist index " << idx;
   }
   EXPECT_DOUBLE_EQ(o.pose.covariance[0], 0.0);
   EXPECT_DOUBLE_EQ(o.pose.covariance[7], 0.0);
+  EXPECT_DOUBLE_EQ(o.pose.covariance[14], 0.0);
 
   ASSERT_TRUE(accel->wait_for(1));
   const auto a = accel->snapshot().back();
   for (size_t idx = 0; idx < a.accel.covariance.size(); idx++) {
-    EXPECT_TRUE(std::isfinite(a.accel.covariance[idx])) << "accel index " << idx;
+    EXPECT_DOUBLE_EQ(a.accel.covariance[idx], 0.0) << "accel index " << idx;
   }
 }
 
