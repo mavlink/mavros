@@ -376,7 +376,6 @@ private:
     // Velocity covariance unknown
     ftf::EigenMapCovariance6d vel_cov_out(odom.twist.covariance.data());
     vel_cov_out.fill(0.0);
-    vel_cov_out(0) = -1.0;
 
     // Current fix in ECEF
     Eigen::Vector3d map_point {};

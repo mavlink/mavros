@@ -79,7 +79,6 @@ private:
     // covariance matrix unknown in APM msg
     ftf::EigenMapCovariance6d cov_map(twist_cov.twist.covariance.data());
     cov_map.setZero();
-    cov_map(0, 0) = -1.0;
 
     wind_pub->publish(twist_cov);
   }

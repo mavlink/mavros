@@ -362,6 +362,21 @@ if(BUILD_TESTING)
     ${sensor_msgs_TARGETS}
   )
 
+  ament_add_gtest(mavros-plugin-global-position-cov test/test_global_position_covariance.cpp)
+  target_link_libraries(mavros-plugin-global-position-cov
+    mavros angles::angles
+    ${geometry_msgs_TARGETS}
+    ${nav_msgs_TARGETS}
+    ${sensor_msgs_TARGETS}
+  )
+
+  ament_add_gtest(mavros-plugin-wind-estimation-cov test/test_wind_estimation_covariance.cpp)
+  target_link_libraries(mavros-plugin-wind-estimation-cov
+    mavros angles::angles
+    ${geometry_msgs_TARGETS}
+    ${sensor_msgs_TARGETS}
+  )
+
   ament_add_gtest(mavros-plugin-sys-time test/test_sys_time.cpp)
   target_link_libraries(mavros-plugin-sys-time
     mavros
