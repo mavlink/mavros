@@ -23,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "test_plugin_helpers.hpp"
 #include "../src/plugins/mission_protocol_base.cpp"  // NOLINT(build/include)
@@ -885,6 +886,138 @@ TEST_F(MissionFlowTest, plan_change_during_pull_pulls_again)
   answer_pull(3, 9);
   EXPECT_TRUE(wait_latest(2, 3));
   EXPECT_TRUE(all_lists_consistent());
+}
+
+// MISSION_CURRENT extension fields are published on ~/state (issue #2263).
+class MissionStateTest : public MissionFlowTest
+{
+public:
+  using MissionState = mavros_msgs::msg::MissionState;
+
+  mavlink::mavlink_message_t fcu_current_state(
+    uint16_t seq, uint16_t total, uint8_t state, uint8_t mode, uint32_t mission_id = 0)
+  {
+    mavlink::common::msg::MISSION_CURRENT m{};
+    m.seq = seq;
+    m.total = total;
+    m.mission_state = state;
+    m.mission_mode = mode;
+    m.mission_id = mission_id;
+    auto mmsg = convert_message(m);
+    mmsg.sysid = 1;
+    mmsg.compid = 1;
+    mmsg.msgid = mavlink::common::msg::MISSION_CURRENT::MSG_ID;
+    return mmsg;
+  }
+
+  //! Subscribe to ~/state (latched) and wait for @a count messages.
+  std::vector<MissionState> receive_state(size_t count)
+  {
+    // shared with the callback, which may still run after this returns
+    auto mutex = std::make_shared<std::mutex>();
+    auto msgs = std::make_shared<std::vector<MissionState>>();
+    auto sub = client->create_subscription<MissionState>(
+      "/test_mavros_uas/mission/state", mavros::LatchedStateQoS(),
+      [mutex, msgs](const MissionState::SharedPtr m) {
+        std::lock_guard<std::mutex> lock(*mutex);
+        msgs->push_back(*m);
+      });
+
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (std::chrono::steady_clock::now() < deadline) {
+      {
+        std::lock_guard<std::mutex> lock(*mutex);
+        if (msgs->size() >= count) {
+          break;
+        }
+      }
+      std::this_thread::sleep_for(10ms);
+    }
+    std::lock_guard<std::mutex> lock(*mutex);
+    return *msgs;
+  }
+};
+
+TEST_F(MissionStateTest, mission_current_fields_are_published)
+{
+  inject(
+    fcu_current_state(
+      2, 5, enum_value(mavlink::common::MISSION_STATE::ACTIVE), 1, 42));
+
+  // ~/state is latched: a subscriber that joins later still gets it.
+  const auto msgs = receive_state(1);
+  ASSERT_EQ(msgs.size(), 1U);
+  const auto & ms = msgs.back();
+  EXPECT_EQ(ms.current_seq, 2);
+  EXPECT_EQ(ms.total, 5);
+  EXPECT_EQ(ms.state, MissionState::STATE_ACTIVE);
+  EXPECT_EQ(ms.mode, MissionState::MODE_MISSION);
+  EXPECT_EQ(ms.mission_id, 42U);
+}
+
+// The message constants match MAVLink MISSION_STATE.
+TEST_F(MissionStateTest, state_constants_match_mavlink)
+{
+  using mavlink::common::MISSION_STATE;
+  EXPECT_EQ(MissionState::STATE_UNKNOWN, enum_value(MISSION_STATE::UNKNOWN));
+  EXPECT_EQ(MissionState::STATE_NO_MISSION, enum_value(MISSION_STATE::NO_MISSION));
+  EXPECT_EQ(MissionState::STATE_NOT_STARTED, enum_value(MISSION_STATE::NOT_STARTED));
+  EXPECT_EQ(MissionState::STATE_ACTIVE, enum_value(MISSION_STATE::ACTIVE));
+  EXPECT_EQ(MissionState::STATE_PAUSED, enum_value(MISSION_STATE::PAUSED));
+  EXPECT_EQ(MissionState::STATE_COMPLETE, enum_value(MISSION_STATE::COMPLETE));
+}
+
+// An FCU without the extension fields reports unknown state and mode.
+TEST_F(MissionStateTest, mission_current_without_extensions_is_unknown)
+{
+  inject(fcu_current(4));
+
+  const auto msgs = receive_state(1);
+  ASSERT_EQ(msgs.size(), 1U);
+  const auto & ms = msgs.back();
+  EXPECT_EQ(ms.current_seq, 4);
+  EXPECT_EQ(ms.total, 0);
+  EXPECT_EQ(ms.state, MissionState::STATE_UNKNOWN);
+  EXPECT_EQ(ms.mode, MissionState::MODE_UNKNOWN);
+}
+
+// Each MISSION_CURRENT is published, so state changes such as PAUSED -> COMPLETE
+// arrive even when the current item does not change.
+TEST_F(MissionStateTest, state_change_without_seq_change_is_published)
+{
+  using mavlink::common::MISSION_STATE;
+  auto sub_msgs = std::make_shared<std::vector<MissionState>>();
+  auto sub_mutex = std::make_shared<std::mutex>();
+  auto sub = client->create_subscription<MissionState>(
+    "/test_mavros_uas/mission/state", mavros::LatchedStateQoS(),
+    [sub_msgs, sub_mutex](const MissionState::SharedPtr m) {
+      std::lock_guard<std::mutex> lock(*sub_mutex);
+      sub_msgs->push_back(*m);
+    });
+  auto received = [&]() {
+      std::lock_guard<std::mutex> lock(*sub_mutex);
+      return *sub_msgs;
+    };
+
+  // wait for discovery before the first message
+  const auto discovery = std::chrono::steady_clock::now() + 5s;
+  while (sub->get_publisher_count() == 0 && std::chrono::steady_clock::now() < discovery) {
+    std::this_thread::sleep_for(10ms);
+  }
+
+  inject(fcu_current_state(3, 5, enum_value(MISSION_STATE::PAUSED), 2));
+  inject(fcu_current_state(3, 5, enum_value(MISSION_STATE::COMPLETE), 1));
+
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (received().size() < 2 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(10ms);
+  }
+  const auto msgs = received();
+  ASSERT_EQ(msgs.size(), 2U);
+  EXPECT_EQ(msgs[0].state, MissionState::STATE_PAUSED);
+  EXPECT_EQ(msgs[0].mode, MissionState::MODE_SUSPENDED);
+  EXPECT_EQ(msgs[1].state, MissionState::STATE_COMPLETE);
+  EXPECT_EQ(msgs[1].current_seq, 3);
 }
 
 }   // namespace uas
