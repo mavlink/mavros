@@ -255,7 +255,6 @@ if(BUILD_TESTING)
       target_link_libraries(${name}
         ${geometry_msgs_TARGETS}
         ${mavros_msgs_TARGETS}
-        ${nav_msgs_TARGETS}
         ${sensor_msgs_TARGETS}
         ${std_msgs_TARGETS}
         diagnostic_updater::diagnostic_updater
@@ -271,13 +270,13 @@ if(BUILD_TESTING)
       )
     endfunction()
 
-    mavros_extras_add_plugin_test(mavros-extras-plugin-wheel-odometry
-      test/test_wheel_odometry.cpp)
-    mavros_extras_add_plugin_test(mavros-extras-plugin-wheel-odometry-twist
-      test/test_wheel_odometry_twist.cpp)
     mavros_extras_add_plugin_test(mavros-extras-plugin-optical-flow test/test_optical_flow.cpp)
     mavros_extras_add_plugin_test(mavros-extras-plugin-vision-pose
       test/test_vision_pose_estimate.cpp)
+    mavros_extras_add_plugin_test(mavros-extras-plugin-vision-speed
+      test/test_vision_speed_estimate.cpp)
+    mavros_extras_add_plugin_test(mavros-extras-plugin-landing-target
+      test/test_landing_target.cpp)
   else()
     message(STATUS "mavros test helpers not found, skipping mavros_extras plugin tests")
   endif()
