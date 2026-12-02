@@ -220,7 +220,7 @@ TEST_F(LandingTargetTest, pose_with_a_repeated_stamp_is_dropped)
 // MAV_FRAME values; LOCAL_NED converts from ENU/base_link.
 TEST_F(LandingTargetTest, raw_landing_target_in_local_ned)
 {
-  node->set_parameter(rclcpp::Parameter("listen_lt", true));
+  ASSERT_TRUE(node->set_parameter(rclcpp::Parameter("listen_lt", true)).successful);
 
   mavros_msgs::msg::LandingTarget raw;
   raw.header.stamp = stamp(40, 0);
@@ -254,7 +254,7 @@ TEST_F(LandingTargetTest, raw_landing_target_in_local_ned)
 // BODY_FRD converts base_link (FLU) to aircraft (FRD): y and z change sign.
 TEST_F(LandingTargetTest, raw_landing_target_in_body_frd)
 {
-  node->set_parameter(rclcpp::Parameter("listen_lt", true));
+  ASSERT_TRUE(node->set_parameter(rclcpp::Parameter("listen_lt", true)).successful);
 
   mavros_msgs::msg::LandingTarget raw;
   raw.header.stamp = stamp(41, 0);
@@ -274,7 +274,7 @@ TEST_F(LandingTargetTest, raw_landing_target_in_body_frd)
 // Other frames send no position (angle-only use) and mark it invalid.
 TEST_F(LandingTargetTest, raw_landing_target_in_other_frame_has_no_position)
 {
-  node->set_parameter(rclcpp::Parameter("listen_lt", true));
+  ASSERT_TRUE(node->set_parameter(rclcpp::Parameter("listen_lt", true)).successful);
 
   mavros_msgs::msg::LandingTarget raw;
   raw.header.stamp = stamp(42, 0);
