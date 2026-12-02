@@ -30,6 +30,7 @@ public:
   {
     uas = create_uas();
     uas->set_tgt(FCU_SYSTEM, FCU_COMPONENT);
+    uas->set_map_frame_id("wind_map");
 
     wind = std::make_shared<mavros::std_plugins::WindEstimationPlugin>(uas.get());
     register_plugin(uas, wind);
@@ -84,6 +85,7 @@ TEST_F(WindEstimationCovarianceTest, apm_unknown_covariance_is_all_zero)
 
   ASSERT_TRUE(out->wait_for(1)) << "no ~/wind_estimation received";
   const auto msg = out->snapshot().back();
+  EXPECT_EQ(msg.header.frame_id, "wind_map");
   for (const double value : msg.twist.covariance) {
     EXPECT_EQ(value, 0.0);
   }
@@ -95,6 +97,7 @@ TEST_F(WindEstimationCovarianceTest, px4_known_covariance_is_preserved)
 
   ASSERT_TRUE(out->wait_for(1)) << "no ~/wind_estimation received";
   const auto msg = out->snapshot().back();
+  EXPECT_EQ(msg.header.frame_id, "wind_map");
   EXPECT_EQ(msg.twist.covariance[0], 4.0);
   EXPECT_EQ(msg.twist.covariance[2 * 6 + 2], 9.0);
 }
