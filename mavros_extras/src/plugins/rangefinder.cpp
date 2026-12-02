@@ -61,7 +61,7 @@ private:
     auto rangefinder_msg = sensor_msgs::msg::Range();
 
     rangefinder_msg.header.stamp = node->now();
-    rangefinder_msg.header.frame_id = "/rangefinder";
+    rangefinder_msg.header.frame_id = "rangefinder";
     rangefinder_msg.radiation_type = sensor_msgs::msg::Range::INFRARED;
     rangefinder_msg.field_of_view = 0;
     rangefinder_msg.min_range = 0;
