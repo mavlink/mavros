@@ -278,6 +278,10 @@ if(BUILD_TESTING)
     mavros_extras_add_plugin_test(mavros-extras-plugin-optical-flow test/test_optical_flow.cpp)
     mavros_extras_add_plugin_test(mavros-extras-plugin-vision-pose
       test/test_vision_pose_estimate.cpp)
+    mavros_extras_add_plugin_test(mavros-extras-plugin-vision-speed
+      test/test_vision_speed_estimate.cpp)
+    mavros_extras_add_plugin_test(mavros-extras-plugin-landing-target
+      test/test_landing_target.cpp)
   else()
     message(STATUS "mavros test helpers not found, skipping mavros_extras plugin tests")
   endif()
