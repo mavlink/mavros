@@ -162,6 +162,7 @@ private:
         home_position.approach_y, home_position.approach_z));
 
     hp.header.stamp = uas->synchronise_stamp(home_position.time_usec);
+    hp.header.frame_id = uas->get_map_frame_id();
     hp.geo.latitude = home_position.latitude / 1E7;     // deg
     hp.geo.longitude = home_position.longitude / 1E7;   // deg
     hp.geo.altitude = home_position.altitude / 1E3 +
