@@ -988,8 +988,10 @@ TEST_F(MissionStateTest, state_change_without_seq_change_is_published)
   using mavlink::common::MISSION_STATE;
   auto sub_msgs = std::make_shared<std::vector<MissionState>>();
   auto sub_mutex = std::make_shared<std::mutex>();
+  // Deeper history than the publisher's keep_last(1), so a second sample
+  // cannot replace the first before it is taken.
   auto sub = client->create_subscription<MissionState>(
-    "/test_mavros_uas/mission/state", mavros::LatchedStateQoS(),
+    "/test_mavros_uas/mission/state", mavros::LatchedStateQoS().keep_last(10),
     [sub_msgs, sub_mutex](const MissionState::SharedPtr m) {
       std::lock_guard<std::mutex> lock(*sub_mutex);
       sub_msgs->push_back(*m);
@@ -1005,13 +1007,19 @@ TEST_F(MissionStateTest, state_change_without_seq_change_is_published)
     std::this_thread::sleep_for(10ms);
   }
 
-  inject(fcu_current_state(3, 5, enum_value(MISSION_STATE::PAUSED), 2));
-  inject(fcu_current_state(3, 5, enum_value(MISSION_STATE::COMPLETE), 1));
+  // Wait for each sample before sending the next one.
+  auto wait_received = [&](size_t count) {
+      const auto deadline = std::chrono::steady_clock::now() + 5s;
+      while (received().size() < count && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(10ms);
+      }
+      return received().size() >= count;
+    };
 
-  const auto deadline = std::chrono::steady_clock::now() + 5s;
-  while (received().size() < 2 && std::chrono::steady_clock::now() < deadline) {
-    std::this_thread::sleep_for(10ms);
-  }
+  inject(fcu_current_state(3, 5, enum_value(MISSION_STATE::PAUSED), 2));
+  ASSERT_TRUE(wait_received(1));
+  inject(fcu_current_state(3, 5, enum_value(MISSION_STATE::COMPLETE), 1));
+  ASSERT_TRUE(wait_received(2));
   const auto msgs = received();
   ASSERT_EQ(msgs.size(), 2U);
   EXPECT_EQ(msgs[0].state, MissionState::STATE_PAUSED);
