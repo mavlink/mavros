@@ -579,7 +579,7 @@
         "message_name": "MISSION_ACK",
         "msg_id_expr": "mavlink::common::msg::MISSION_ACK::MSG_ID",
         "dialect": "common",
-        "line": 604,
+        "line": 609,
         "msg_id": 47
       },
       {
@@ -588,7 +588,7 @@
         "message_name": "MISSION_CLEAR_ALL",
         "msg_id_expr": "mavlink::common::msg::MISSION_CLEAR_ALL::MSG_ID",
         "dialect": "common",
-        "line": 592,
+        "line": 597,
         "msg_id": 45
       },
       {
@@ -597,7 +597,7 @@
         "message_name": "MISSION_COUNT",
         "msg_id_expr": "mavlink::common::msg::MISSION_COUNT::MSG_ID",
         "dialect": "common",
-        "line": 566,
+        "line": 571,
         "msg_id": 44
       },
       {
@@ -624,7 +624,7 @@
         "message_name": "MISSION_REQUEST",
         "msg_id_expr": "mavlink::common::msg::MISSION_REQUEST::MSG_ID",
         "dialect": "common",
-        "line": 519,
+        "line": 524,
         "msg_id": 40
       },
       {
@@ -633,7 +633,7 @@
         "message_name": "MISSION_REQUEST_INT",
         "msg_id_expr": "mavlink::common::msg::MISSION_REQUEST_INT::MSG_ID",
         "dialect": "common",
-        "line": 531,
+        "line": 536,
         "msg_id": 51
       },
       {
@@ -642,7 +642,7 @@
         "message_name": "MISSION_REQUEST_LIST",
         "msg_id_expr": "mavlink::common::msg::MISSION_REQUEST_LIST::MSG_ID",
         "dialect": "common",
-        "line": 554,
+        "line": 559,
         "msg_id": 43
       },
       {
@@ -651,7 +651,7 @@
         "message_name": "MISSION_SET_CURRENT",
         "msg_id_expr": "mavlink::common::msg::MISSION_SET_CURRENT::MSG_ID",
         "dialect": "common",
-        "line": 543,
+        "line": 548,
         "msg_id": 41
       },
       {
@@ -660,7 +660,7 @@
         "message_name": "MISSION_WRITE_PARTIAL_LIST",
         "msg_id_expr": "mavlink::common::msg::MISSION_WRITE_PARTIAL_LIST::MSG_ID",
         "dialect": "common",
-        "line": 581,
+        "line": 586,
         "msg_id": 38
       }
     ]
@@ -1766,7 +1766,7 @@
         "message_name": "MISSION_ACK",
         "msg_id_expr": "mavlink::common::msg::MISSION_ACK::MSG_ID",
         "dialect": "common",
-        "line": 604,
+        "line": 609,
         "msg_id": 47
       },
       {
@@ -1775,7 +1775,7 @@
         "message_name": "MISSION_CLEAR_ALL",
         "msg_id_expr": "mavlink::common::msg::MISSION_CLEAR_ALL::MSG_ID",
         "dialect": "common",
-        "line": 592,
+        "line": 597,
         "msg_id": 45
       },
       {
@@ -1784,7 +1784,7 @@
         "message_name": "MISSION_COUNT",
         "msg_id_expr": "mavlink::common::msg::MISSION_COUNT::MSG_ID",
         "dialect": "common",
-        "line": 566,
+        "line": 571,
         "msg_id": 44
       },
       {
@@ -1811,7 +1811,7 @@
         "message_name": "MISSION_REQUEST",
         "msg_id_expr": "mavlink::common::msg::MISSION_REQUEST::MSG_ID",
         "dialect": "common",
-        "line": 519,
+        "line": 524,
         "msg_id": 40
       },
       {
@@ -1820,7 +1820,7 @@
         "message_name": "MISSION_REQUEST_INT",
         "msg_id_expr": "mavlink::common::msg::MISSION_REQUEST_INT::MSG_ID",
         "dialect": "common",
-        "line": 531,
+        "line": 536,
         "msg_id": 51
       },
       {
@@ -1829,7 +1829,7 @@
         "message_name": "MISSION_REQUEST_LIST",
         "msg_id_expr": "mavlink::common::msg::MISSION_REQUEST_LIST::MSG_ID",
         "dialect": "common",
-        "line": 554,
+        "line": 559,
         "msg_id": 43
       },
       {
@@ -1838,7 +1838,7 @@
         "message_name": "MISSION_SET_CURRENT",
         "msg_id_expr": "mavlink::common::msg::MISSION_SET_CURRENT::MSG_ID",
         "dialect": "common",
-        "line": 543,
+        "line": 548,
         "msg_id": 41
       },
       {
@@ -1847,7 +1847,7 @@
         "message_name": "MISSION_WRITE_PARTIAL_LIST",
         "msg_id_expr": "mavlink::common::msg::MISSION_WRITE_PARTIAL_LIST::MSG_ID",
         "dialect": "common",
-        "line": 581,
+        "line": 586,
         "msg_id": 38
       }
     ]
@@ -2912,7 +2912,7 @@
       {
         "name": "~/waypoints",
         "type_name": "mavros_msgs::msg::WaypointList",
-        "line": 86,
+        "line": 87,
         "description": "The current mission waypoint list.",
         "qos": {
           "kind": "named",
@@ -2923,8 +2923,19 @@
       {
         "name": "~/reached",
         "type_name": "mavros_msgs::msg::WaypointReached",
-        "line": 89,
+        "line": 90,
         "description": "Notifies when a mission waypoint is reached.",
+        "qos": {
+          "kind": "named",
+          "name": "LatchedStateQoS",
+          "var": "wp_qos"
+        }
+      },
+      {
+        "name": "~/state",
+        "type_name": "mavros_msgs::msg::MissionState",
+        "line": 93,
+        "description": "Mission execution state (MISSION_CURRENT mission_state / mission_mode).",
         "qos": {
           "kind": "named",
           "name": "LatchedStateQoS",
@@ -2937,7 +2948,7 @@
       {
         "name": "~/pull",
         "type_name": "mavros_msgs::srv::WaypointPull",
-        "line": 100,
+        "line": 104,
         "description": "Pull the mission from the FCU (MISSION_REQUEST_LIST).",
         "qos": {
           "kind": "named",
@@ -2948,7 +2959,7 @@
       {
         "name": "~/push",
         "type_name": "mavros_msgs::srv::WaypointPush",
-        "line": 106,
+        "line": 110,
         "description": "Push a mission to the FCU (full or partial).",
         "qos": {
           "kind": "named",
@@ -2959,7 +2970,7 @@
       {
         "name": "~/clear",
         "type_name": "mavros_msgs::srv::WaypointClear",
-        "line": 112,
+        "line": 116,
         "description": "Clear the mission on the FCU (MISSION_CLEAR_ALL).",
         "qos": {
           "kind": "named",
@@ -2970,7 +2981,7 @@
       {
         "name": "~/set_current",
         "type_name": "mavros_msgs::srv::WaypointSetCurrent",
-        "line": 117,
+        "line": 121,
         "description": "Set the active/current mission waypoint.",
         "qos": {
           "kind": "named",
@@ -2984,21 +2995,21 @@
       {
         "name": "pull_after_gcs",
         "type_name": "bool",
-        "line": 51,
+        "line": 52,
         "default_value": "true",
         "description": "Re-pull the mission automatically after a GCS pushes it."
       },
       {
         "name": "use_mission_item_int",
         "type_name": "bool",
-        "line": 57,
+        "line": 58,
         "default_value": "true",
         "description": "Use MISSION_ITEM_INT instead of MISSION_ITEM when supported."
       },
       {
         "name": "enable_partial_push",
         "type_name": "integer",
-        "line": 63,
+        "line": 64,
         "default_value": "2",
         "description": "Enable partial mission push (0/off, 1/on, 2/auto-detect)."
       }
@@ -3084,7 +3095,7 @@
         "message_name": "MISSION_ACK",
         "msg_id_expr": "mavlink::common::msg::MISSION_ACK::MSG_ID",
         "dialect": "common",
-        "line": 604,
+        "line": 609,
         "msg_id": 47
       },
       {
@@ -3093,7 +3104,7 @@
         "message_name": "MISSION_CLEAR_ALL",
         "msg_id_expr": "mavlink::common::msg::MISSION_CLEAR_ALL::MSG_ID",
         "dialect": "common",
-        "line": 592,
+        "line": 597,
         "msg_id": 45
       },
       {
@@ -3102,7 +3113,7 @@
         "message_name": "MISSION_COUNT",
         "msg_id_expr": "mavlink::common::msg::MISSION_COUNT::MSG_ID",
         "dialect": "common",
-        "line": 566,
+        "line": 571,
         "msg_id": 44
       },
       {
@@ -3129,7 +3140,7 @@
         "message_name": "MISSION_REQUEST",
         "msg_id_expr": "mavlink::common::msg::MISSION_REQUEST::MSG_ID",
         "dialect": "common",
-        "line": 519,
+        "line": 524,
         "msg_id": 40
       },
       {
@@ -3138,7 +3149,7 @@
         "message_name": "MISSION_REQUEST_INT",
         "msg_id_expr": "mavlink::common::msg::MISSION_REQUEST_INT::MSG_ID",
         "dialect": "common",
-        "line": 531,
+        "line": 536,
         "msg_id": 51
       },
       {
@@ -3147,7 +3158,7 @@
         "message_name": "MISSION_REQUEST_LIST",
         "msg_id_expr": "mavlink::common::msg::MISSION_REQUEST_LIST::MSG_ID",
         "dialect": "common",
-        "line": 554,
+        "line": 559,
         "msg_id": 43
       },
       {
@@ -3156,7 +3167,7 @@
         "message_name": "MISSION_SET_CURRENT",
         "msg_id_expr": "mavlink::common::msg::MISSION_SET_CURRENT::MSG_ID",
         "dialect": "common",
-        "line": 543,
+        "line": 548,
         "msg_id": 41
       },
       {
@@ -3165,7 +3176,7 @@
         "message_name": "MISSION_WRITE_PARTIAL_LIST",
         "msg_id_expr": "mavlink::common::msg::MISSION_WRITE_PARTIAL_LIST::MSG_ID",
         "dialect": "common",
-        "line": 581,
+        "line": 586,
         "msg_id": 38
       }
     ]

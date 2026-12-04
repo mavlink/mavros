@@ -350,6 +350,11 @@ void MissionBase::handle_mission_current(
   mavlink::common::msg::MISSION_CURRENT & mcur,
   MFilter filter [[maybe_unused]])
 {
+  // the mission state fields only concern the mission
+  if (mission_type == MTYPE::MISSION) {
+    publish_mission_state(mcur);
+  }
+
   unique_lock lock(mutex);
 
   // NOTE(vooon): this message does not have mission_type

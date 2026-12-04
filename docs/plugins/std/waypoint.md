@@ -12,6 +12,7 @@ Implements the
 ## Publishers
 - `~/waypoints` [type: [mavros_msgs::msg::WaypointList](https://docs.ros.org/en/rolling/p/mavros_msgs/msg/WaypointList.html), qos: [LatchedStateQoS](../qos.md#latchedstateqos "LatchedStateQoS QoS profile")] - The current mission waypoint list.
 - `~/reached` [type: [mavros_msgs::msg::WaypointReached](https://docs.ros.org/en/rolling/p/mavros_msgs/msg/WaypointReached.html), qos: [LatchedStateQoS](../qos.md#latchedstateqos "LatchedStateQoS QoS profile")] - Notifies when a mission waypoint is reached.
+- `~/state` [type: [mavros_msgs::msg::MissionState](https://docs.ros.org/en/rolling/p/mavros_msgs/msg/MissionState.html), qos: [LatchedStateQoS](../qos.md#latchedstateqos "LatchedStateQoS QoS profile")] - Mission execution state (MISSION_CURRENT mission_state / mission_mode).
 
 ## Subscribers
 - None
