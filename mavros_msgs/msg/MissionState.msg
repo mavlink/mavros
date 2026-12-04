@@ -4,6 +4,9 @@
 #
 # FCUs that do not send the MISSION_CURRENT extension fields report
 # STATE_UNKNOWN, MODE_UNKNOWN, total 0 and mission_id 0.
+#
+# Latched, and only updated when MISSION_CURRENT arrives: after a link loss
+# or an FCU reboot the last message stays, so check header.stamp for its age.
 
 std_msgs/Header header
 
@@ -21,7 +24,8 @@ uint8 MODE_MISSION = 1        # in a mode that can execute mission items
 uint8 MODE_SUSPENDED = 2      # mission execution is suspended
 
 uint16 current_seq            # sequence of the current mission item
-uint16 total                  # mission items on the vehicle, 65535 if unknown
+uint16 total                  # mission items on the vehicle; 0: not supported,
+                              # 65535: no mission on the vehicle
 uint8 state                   # STATE_*
 uint8 mode                    # MODE_*
 uint32 mission_id             # id of the on-vehicle mission plan, 0 if not supported
