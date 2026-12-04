@@ -64,7 +64,7 @@ jobs:
         with:
           submodules: recursive
 
-      - uses: ros-tooling/setup-ros@84ebd5f659d27fbad40e8def02c80ab958cf0de7
+      - uses: ros-tooling/setup-ros@2d60e14bc521d89ecbf9b5a9703159fdae7b993e
         with:
           required-ros-distributions: ${{ env.ROS_DISTRO }}
 
