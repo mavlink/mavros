@@ -417,8 +417,12 @@ private:
       "landing_target:\n" <<
         land_target.to_yaml());
 
+    // LANDING_TARGET carries the target number, so the published pose, the
+    // marker and the TF broadcast must all name the same target frame.
+    const auto target_frame = "landing_target_" + std::to_string(land_target.target_num);
+
     geometry_msgs::msg::PoseStamped pose;
-    pose.header = uas->synchronized_header(frame_id, land_target.time_usec);
+    pose.header = uas->synchronized_header(target_frame, land_target.time_usec);
 
     pose.pose.position = tf2::toMsg(position);
     pose.pose.orientation = tf2::toMsg(orientation);
@@ -429,8 +433,7 @@ private:
       geometry_msgs::msg::TransformStamped transform;
 
       transform.header.stamp = pose.header.stamp;
-      transform.header.frame_id = "landing_target_" + std::to_string(
-        land_target.target_num);
+      transform.header.frame_id = target_frame;
       transform.child_frame_id = tf_child_frame_id;
 
       transform.transform.rotation = pose.pose.orientation;

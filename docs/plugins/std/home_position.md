@@ -9,7 +9,7 @@
 Publishes home position.
 
 ## Publishers
-- `~/home` [type: [mavros_msgs::msg::HomePosition](https://docs.ros.org/en/rolling/p/mavros_msgs/msg/HomePosition.html), qos: [StateQoS](../qos.md#stateqos "StateQoS QoS profile")] - Publish home position (HOME_POSITION).
+- `~/home` [type: [mavros_msgs::msg::HomePosition](https://docs.ros.org/en/rolling/p/mavros_msgs/msg/HomePosition.html), qos: [StateQoS](../qos.md#stateqos "StateQoS QoS profile")] - Publish home position (HOME_POSITION). The local position, orientation and approach are in the UAS map frame.
 
 ## Subscribers
 - `~/set` [type: [mavros_msgs::msg::HomePosition](https://docs.ros.org/en/rolling/p/mavros_msgs/msg/HomePosition.html), qos: [QoS(10)](../qos.md#qos_10_)] - Set home position (SET_HOME_POSITION).

@@ -1,5 +1,11 @@
-// Copyright 2026 The mavros Authors, All rights reserved.
-// Licensed under the terms in the top-level LICENSE.md of the mavros repository.
+//
+// mavros
+// Copyright 2026 Xia Chao, All rights reserved.
+//
+// This file is part of the mavros package and subject to the license terms
+// in the top-level LICENSE file of the mavros repository.
+// https://github.com/mavlink/mavros/tree/master/LICENSE.md
+//
 
 #include <gtest/gtest.h>
 

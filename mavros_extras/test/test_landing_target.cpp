@@ -19,6 +19,7 @@
  * checked here.
  */
 
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -151,6 +152,47 @@ TEST_F(LandingTargetTest, landing_target_from_the_fcu_is_published_in_enu)
   EXPECT_DOUBLE_EQ(m.vector.x, 1.0);
   EXPECT_DOUBLE_EQ(m.vector.y, 1.0);
   EXPECT_DOUBLE_EQ(m.vector.z, 0.0);
+}
+
+// The target frame is derived from LANDING_TARGET.target_num: the pose, the
+// marker and the TF broadcast must name the same frame for any target number.
+TEST_F(LandingTargetTest, target_num_sets_the_published_frame)
+{
+  ASSERT_TRUE(node->set_parameter(rclcpp::Parameter("frame_id", "configured_frame")).successful);
+
+  LANDING_TARGET lt{};
+  lt.time_usec = 2000000;
+  lt.target_num = 2;
+  lt.frame = mavros::utils::enum_value(MAV_FRAME::LOCAL_NED);
+  lt.x = 1.0f;
+  lt.y = 2.0f;
+  lt.z = 3.0f;
+  lt.q = {1.0f, 0.0f, 0.0f, 0.0f};
+  inject(lt);
+
+  ASSERT_TRUE(pose_in->wait_for(1));
+  ASSERT_TRUE(marker->wait_for(1));
+  const auto p = pose_in->snapshot().front();
+  const auto m = marker->snapshot().front();
+  EXPECT_EQ(p.header.frame_id, "landing_target_2");
+  EXPECT_EQ(m.header.frame_id, "landing_target_2");
+  EXPECT_EQ(m.header.stamp, p.header.stamp);
+
+  geometry_msgs::msg::TransformStamped tf;
+  bool found = false;
+  const auto deadline = std::chrono::steady_clock::now() + 3s;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (uas->tf2_buffer.canTransform("landing_target_2", "camera_center", tf2::TimePointZero)) {
+      tf = uas->tf2_buffer.lookupTransform(
+        "landing_target_2", "camera_center", tf2::TimePointZero);
+      found = true;
+      break;
+    }
+    std::this_thread::sleep_for(10ms);
+  }
+  ASSERT_TRUE(found) << "no landing_target_2 -> camera_center transform";
+  EXPECT_EQ(tf.header.frame_id, "landing_target_2");
+  EXPECT_EQ(tf.child_frame_id, "camera_center");
 }
 
 // The size message comes from the same LANDING_TARGET as the pose, so it

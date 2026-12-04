@@ -67,6 +67,7 @@ public:
       "cmd/command", services_qos, cmd_cg);
 
     //! Publish home position (HOME_POSITION).
+    //! The local position, orientation and approach are in the UAS map frame.
     hp_pub = node->create_publisher<mavros_msgs::msg::HomePosition>(
       "~/home", state_qos, mavros::NonIntraProcessPublisherOptions());
     //! Set home position (SET_HOME_POSITION).
