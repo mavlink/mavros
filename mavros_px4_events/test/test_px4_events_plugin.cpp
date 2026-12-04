@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cerrno>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -15,6 +16,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "GeographicLib/Geoid.hpp"
 
 #include "../src/plugins/px4_events.cpp"  // NOLINT(build/include)
 #include "px4_events_test_helpers.hpp"
@@ -28,6 +31,26 @@ namespace uas
 class TestUAS : public ::testing::Test
 {
 protected:
+  // UAS loads the egm96-5 geoid model and throws without it. The dataset is not
+  // a package dependency, so it is missing on the ROS build farm: skip there.
+  // A skip in the constructor makes gtest run neither SetUp() nor TearDown().
+  TestUAS()
+  {
+    skip_without_geoid_dataset();
+  }
+
+  // GTEST_SKIP() returns, so it can't be used in the constructor itself.
+  static void skip_without_geoid_dataset()
+  {
+    try {
+      GeographicLib::Geoid geoid("egm96-5");
+    } catch (const std::exception &) {
+      GTEST_SKIP() <<
+        "GeographicLib egm96-5 geoid dataset is not installed, UAS can't be created. "
+        "Run install_geographiclib_datasets.sh to enable this test.";
+    }
+  }
+
   UAS::SharedPtr create_uas(const std::string & name)
   {
     auto vehicle = std::make_shared<UAS>(name);

@@ -162,6 +162,7 @@ foreach(target IN LISTS px4_events_targets)
   )
   target_link_libraries(${target} ${link_scope}
     ${mavros_LIBRARIES}
+    ${GeographicLib_LIBRARIES}
     ${mavros_msgs_TARGETS}
     ${rcl_interfaces_TARGETS}
     ${geometry_msgs_TARGETS}
