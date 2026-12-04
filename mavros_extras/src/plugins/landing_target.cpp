@@ -443,6 +443,7 @@ private:
     }
 
     geometry_msgs::msg::Vector3Stamped tg_size_msg;
+    tg_size_msg.header = pose.header;
     tg_size_msg.vector.x = target_size_x;
     tg_size_msg.vector.y = target_size_y;
     tg_size_msg.vector.z = 0.0;

@@ -377,6 +377,15 @@ if(BUILD_TESTING)
     ${sensor_msgs_TARGETS}
   )
 
+  ament_add_gtest(mavros-plugin-home-position-frame test/test_home_position_frame.cpp)
+  target_link_libraries(mavros-plugin-home-position-frame
+    mavros
+    ${geographic_msgs_TARGETS}
+    ${geometry_msgs_TARGETS}
+    ${mavros_msgs_TARGETS}
+    ${std_srvs_TARGETS}
+  )
+
   ament_add_gtest(mavros-plugin-sys-time test/test_sys_time.cpp)
   target_link_libraries(mavros-plugin-sys-time
     mavros

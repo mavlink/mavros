@@ -67,6 +67,7 @@ public:
       "cmd/command", services_qos, cmd_cg);
 
     //! Publish home position (HOME_POSITION).
+    //! The local position, orientation and approach are in the UAS map frame.
     hp_pub = node->create_publisher<mavros_msgs::msg::HomePosition>(
       "~/home", state_qos, mavros::NonIntraProcessPublisherOptions());
     //! Set home position (SET_HOME_POSITION).
@@ -162,6 +163,7 @@ private:
         home_position.approach_y, home_position.approach_z));
 
     hp.header.stamp = uas->synchronise_stamp(home_position.time_usec);
+    hp.header.frame_id = uas->get_map_frame_id();
     hp.geo.latitude = home_position.latitude / 1E7;     // deg
     hp.geo.longitude = home_position.longitude / 1E7;   // deg
     hp.geo.altitude = home_position.altitude / 1E3 +
