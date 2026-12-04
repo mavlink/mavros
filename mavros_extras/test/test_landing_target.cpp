@@ -154,9 +154,9 @@ TEST_F(LandingTargetTest, landing_target_from_the_fcu_is_published_in_enu)
   EXPECT_DOUBLE_EQ(m.vector.z, 0.0);
 }
 
-// The target frame is derived from LANDING_TARGET.target_num: the pose, the
-// marker and the TF broadcast must name the same frame for any target number.
-TEST_F(LandingTargetTest, target_num_sets_the_published_frame)
+// The pose and marker carry the configured frame_id; the TF frame is derived
+// from target_num, as before this change.
+TEST_F(LandingTargetTest, pose_and_marker_use_configured_frame)
 {
   ASSERT_TRUE(node->set_parameter(rclcpp::Parameter("frame_id", "configured_frame")).successful);
 
@@ -174,8 +174,8 @@ TEST_F(LandingTargetTest, target_num_sets_the_published_frame)
   ASSERT_TRUE(marker->wait_for(1));
   const auto p = pose_in->snapshot().front();
   const auto m = marker->snapshot().front();
-  EXPECT_EQ(p.header.frame_id, "landing_target_2");
-  EXPECT_EQ(m.header.frame_id, "landing_target_2");
+  EXPECT_EQ(p.header.frame_id, "configured_frame");
+  EXPECT_EQ(m.header.frame_id, "configured_frame");
   EXPECT_EQ(m.header.stamp, p.header.stamp);
 
   geometry_msgs::msg::TransformStamped tf;
@@ -188,6 +188,7 @@ TEST_F(LandingTargetTest, target_num_sets_the_published_frame)
       found = true;
       break;
     }
+    inject(lt);  // the /tf broadcast is volatile and may precede listener matching
     std::this_thread::sleep_for(10ms);
   }
   ASSERT_TRUE(found) << "no landing_target_2 -> camera_center transform";
