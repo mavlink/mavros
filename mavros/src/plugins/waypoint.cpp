@@ -15,6 +15,7 @@
  */
 
 #include "mavros/mission_protocol_base.hpp"
+#include "mavros_msgs/msg/mission_state.hpp"
 #include "mavros_msgs/msg/waypoint_list.hpp"
 #include "mavros_msgs/msg/waypoint_reached.hpp"
 #include "mavros_msgs/srv/waypoint_set_current.hpp"
@@ -88,6 +89,9 @@ public:
     //! Notifies when a mission waypoint is reached.
     wp_reached_pub = node->create_publisher<mavros_msgs::msg::WaypointReached>(
       "~/reached", wp_qos, mavros::NonIntraProcessPublisherOptions());
+    //! Mission execution state (MISSION_CURRENT mission_state / mission_mode).
+    mission_state_pub = node->create_publisher<mavros_msgs::msg::MissionState>(
+      "~/state", wp_qos, mavros::NonIntraProcessPublisherOptions());
 
 #ifdef USE_OLD_RMW_QOS
     auto services_qos = rmw_qos_profile_services_default;
@@ -126,6 +130,7 @@ public:
 private:
   rclcpp::Publisher<mavros_msgs::msg::WaypointList>::SharedPtr wp_list_pub;
   rclcpp::Publisher<mavros_msgs::msg::WaypointReached>::SharedPtr wp_reached_pub;
+  rclcpp::Publisher<mavros_msgs::msg::MissionState>::SharedPtr mission_state_pub;
 
   rclcpp::Service<mavros_msgs::srv::WaypointPull>::SharedPtr pull_srv;
   rclcpp::Service<mavros_msgs::srv::WaypointPush>::SharedPtr push_srv;
@@ -205,6 +210,20 @@ private:
     wr.wp_seq = seq;
 
     wp_reached_pub->publish(wr);
+  }
+
+  void publish_mission_state(const mavlink::common::msg::MISSION_CURRENT & mcur) override
+  {
+    auto ms = mavros_msgs::msg::MissionState();
+
+    ms.header.stamp = node->now();
+    ms.current_seq = mcur.seq;
+    ms.total = mcur.total;
+    ms.state = mcur.mission_state;
+    ms.mode = mcur.mission_mode;
+    ms.mission_id = mcur.mission_id;
+
+    mission_state_pub->publish(ms);
   }
 
   bool detect_partial_push()

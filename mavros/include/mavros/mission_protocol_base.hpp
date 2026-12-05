@@ -815,6 +815,15 @@ protected:
   //! @brief publish mission item reached seq
   virtual void publish_reached(const uint16_t seq) = 0;
 
+  /**
+   * @brief publish the mission state of a MISSION_CURRENT
+   * Only called for MTYPE::MISSION; the default does nothing.
+   */
+  virtual void publish_mission_state(const mavlink::common::msg::MISSION_CURRENT & mcur)
+  {
+    (void)mcur;
+  }
+
   /* -*- low-level send functions -*- */
 
   template<class MsgT>
