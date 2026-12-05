@@ -135,27 +135,28 @@ TEST_F(SimStateFramesTest, topics_use_configured_uas_frames)
     sensor_msgs::msg::NavSatStatus::SERVICE_GPS);
 
   // SIM_STATE acceleration is body-frame (FRD) and must be rotated to base_link (FLU).
-  const auto & accel = acceleration->snapshot().back().vector;
+  const auto accel = acceleration->snapshot().back().vector;
   EXPECT_DOUBLE_EQ(accel.x, 1.0);
   EXPECT_DOUBLE_EQ(accel.y, -2.0);
   EXPECT_DOUBLE_EQ(accel.z, -3.0);
 }
 
-TEST_F(SimStateFramesTest, global_position_uses_one_precision_source)
+TEST_F(SimStateFramesTest, global_position_prefers_int_pair)
 {
-  // One int field is invalid (0): both coordinates must come from the float fields.
+  // One int field is 0 but the other is set: use the int pair, keeping the
+  // valid zero coordinate and the higher precision of the other one.
   inject(sim_state_with(1.0, 2.0, 0, 300000000));
   ASSERT_TRUE(global_position->wait_for(1));
   auto fix = global_position->snapshot().back();
-  EXPECT_DOUBLE_EQ(fix.latitude, 1.0);
-  EXPECT_DOUBLE_EQ(fix.longitude, 2.0);
+  EXPECT_DOUBLE_EQ(fix.latitude, 0.0);
+  EXPECT_DOUBLE_EQ(fix.longitude, 30.0);
 
-  // The other int field is invalid (0): same rule.
+  // The other int field is 0: same rule.
   inject(sim_state_with(1.0, 2.0, 100000000, 0));
   ASSERT_TRUE(global_position->wait_for(2));
   fix = global_position->snapshot().back();
-  EXPECT_DOUBLE_EQ(fix.latitude, 1.0);
-  EXPECT_DOUBLE_EQ(fix.longitude, 2.0);
+  EXPECT_DOUBLE_EQ(fix.latitude, 10.0);
+  EXPECT_DOUBLE_EQ(fix.longitude, 0.0);
 
   // Both int fields are present: both coordinates use the higher precision values.
   inject(sim_state_with(1.0, 2.0, 100000000, 200000000));
@@ -163,6 +164,17 @@ TEST_F(SimStateFramesTest, global_position_uses_one_precision_source)
   fix = global_position->snapshot().back();
   EXPECT_DOUBLE_EQ(fix.latitude, 10.0);
   EXPECT_DOUBLE_EQ(fix.longitude, 20.0);
+}
+
+TEST_F(SimStateFramesTest, global_position_without_position_reports_no_fix)
+{
+  inject(sim_state_with(0.0, 0.0, 0, 0));
+  ASSERT_TRUE(global_position->wait_for(1));
+  const auto fix = global_position->snapshot().back();
+  EXPECT_EQ(fix.status.status, sensor_msgs::msg::NavSatStatus::STATUS_NO_FIX);
+  EXPECT_EQ(fix.status.service, 0);
+  EXPECT_DOUBLE_EQ(fix.latitude, 0.0);
+  EXPECT_DOUBLE_EQ(fix.longitude, 0.0);
 }
 
 int main(int argc, char ** argv)
