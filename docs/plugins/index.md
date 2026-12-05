@@ -32,7 +32,7 @@ messages it subscribes to and publishes.
 | [`setpoint_velocity`](std/setpoint_velocity.md) | Setpoint velocity plugin | — | 2 | — | — | 0/1 |
 | [`sys_status`](std/sys_status.md) | System status plugin. | 7 | 1 | 4 | 1 | 10/4 |
 | [`sys_time`](std/sys_time.md) | System time plugin | 2 | — | — | — | 2/2 |
-| [`waypoint`](std/waypoint.md) | Mission manipulation plugin | 2 | — | 4 | — | 8/10 |
+| [`waypoint`](std/waypoint.md) | Mission manipulation plugin | 3 | — | 4 | — | 8/10 |
 | [`wind_estimation`](std/wind_estimation.md) | Wind estimation plugin. | 1 | — | — | — | 2/0 |
 
 ## Extra plugins (`mavros_extras`)
