@@ -154,9 +154,9 @@ private:
     fix_msg.header.stamp = stamp;
     fix_msg.header.frame_id = uas->get_base_link_frame_id();
 
-    // MAVLink marks 0 as invalid for both int fields, so use them only as a pair;
-    // otherwise take both coordinates from the float fields.
-    const bool have_int = sim_state.lat_int != 0 && sim_state.lon_int != 0;
+    // Use the int pair when either field is set; a zero coordinate is valid
+    // when the other one is present. Fall back to floats only when both are 0.
+    const bool have_int = sim_state.lat_int != 0 || sim_state.lon_int != 0;
     if (have_int) {
       fix_msg.latitude = static_cast<double>(sim_state.lat_int) / 1e7;
       fix_msg.longitude = static_cast<double>(sim_state.lon_int) / 1e7;
@@ -166,9 +166,15 @@ private:
     }
     fix_msg.altitude = static_cast<double>(sim_state.alt);
 
-    // SIM_STATE carries ground-truth coordinates and has no fix type; report a valid fix.
-    fix_msg.status.status = sensor_msgs::msg::NavSatStatus::STATUS_FIX;
-    fix_msg.status.service = sensor_msgs::msg::NavSatStatus::SERVICE_GPS;
+    // SIM_STATE has no fix type; an all-zero position means no source yet.
+    const bool have_position = have_int || sim_state.lat != 0.0F || sim_state.lon != 0.0F;
+    if (have_position) {
+      fix_msg.status.status = sensor_msgs::msg::NavSatStatus::STATUS_FIX;
+      fix_msg.status.service = sensor_msgs::msg::NavSatStatus::SERVICE_GPS;
+    } else {
+      fix_msg.status.status = sensor_msgs::msg::NavSatStatus::STATUS_NO_FIX;
+      fix_msg.status.service = 0;
+    }
 
     // Covariance: use provided std devs if present (>0), otherwise unknown
     const double std_h = static_cast<double>(sim_state.std_dev_horz);
