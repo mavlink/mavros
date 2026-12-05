@@ -2594,7 +2594,7 @@
         "name": "~/acceleration",
         "type_name": "geometry_msgs::msg::Vector3Stamped",
         "line": 55,
-        "description": "Publish linear acceleration (m/s^2) in the UAS map frame from MAVLink SIM_STATE.",
+        "description": "Publish linear acceleration (m/s^2) in the UAS base_link frame from MAVLink SIM_STATE.",
         "qos": {
           "kind": "inline",
           "config": "QoS(10)"

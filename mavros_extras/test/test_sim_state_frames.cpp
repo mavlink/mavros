@@ -111,10 +111,16 @@ TEST_F(SimStateFramesTest, topics_use_configured_uas_frames)
   ASSERT_TRUE(global_position->wait_for(1));
 
   EXPECT_EQ(attitude->snapshot().back().header.frame_id, "sim_body");
-  EXPECT_EQ(acceleration->snapshot().back().header.frame_id, "sim_map");
+  EXPECT_EQ(acceleration->snapshot().back().header.frame_id, "sim_body");
   EXPECT_EQ(velocity_body->snapshot().back().header.frame_id, "sim_body");
   EXPECT_EQ(velocity_local->snapshot().back().header.frame_id, "sim_map");
   EXPECT_EQ(global_position->snapshot().back().header.frame_id, "sim_body");
+
+  // SIM_STATE acceleration is body-frame (FRD) and must be rotated to base_link (FLU).
+  const auto & accel = acceleration->snapshot().back().vector;
+  EXPECT_DOUBLE_EQ(accel.x, 1.0);
+  EXPECT_DOUBLE_EQ(accel.y, -2.0);
+  EXPECT_DOUBLE_EQ(accel.z, -3.0);
 }
 
 int main(int argc, char ** argv)
