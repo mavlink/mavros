@@ -154,24 +154,21 @@ private:
     fix_msg.header.stamp = stamp;
     fix_msg.header.frame_id = uas->get_base_link_frame_id();
 
-    // Prefer higher precision int fields when available
-    const bool have_int_lat = sim_state.lat_int != 0;
-    const bool have_int_lon = sim_state.lon_int != 0;
-    if (have_int_lat) {
+    // MAVLink marks 0 as invalid for both int fields, so use them only as a pair;
+    // otherwise take both coordinates from the float fields.
+    const bool have_int = sim_state.lat_int != 0 && sim_state.lon_int != 0;
+    if (have_int) {
       fix_msg.latitude = static_cast<double>(sim_state.lat_int) / 1e7;
-    } else {
-      fix_msg.latitude = static_cast<double>(sim_state.lat);
-    }
-    if (have_int_lon) {
       fix_msg.longitude = static_cast<double>(sim_state.lon_int) / 1e7;
     } else {
+      fix_msg.latitude = static_cast<double>(sim_state.lat);
       fix_msg.longitude = static_cast<double>(sim_state.lon);
     }
     fix_msg.altitude = static_cast<double>(sim_state.alt);
 
-    // No explicit status info in SIM_STATE; mark as unknown
-    fix_msg.status.status = sensor_msgs::msg::NavSatStatus::STATUS_NO_FIX;
-    fix_msg.status.service = 0;
+    // SIM_STATE carries ground-truth coordinates and has no fix type; report a valid fix.
+    fix_msg.status.status = sensor_msgs::msg::NavSatStatus::STATUS_FIX;
+    fix_msg.status.service = sensor_msgs::msg::NavSatStatus::SERVICE_GPS;
 
     // Covariance: use provided std devs if present (>0), otherwise unknown
     const double std_h = static_cast<double>(sim_state.std_dev_horz);

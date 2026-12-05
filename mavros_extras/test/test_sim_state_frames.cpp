@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -77,6 +78,17 @@ public:
     route(uas, &mmsg, mavconn::Framing::ok);
   }
 
+  static SIM_STATE sim_state_with(
+    double lat, double lon, int32_t lat_int, int32_t lon_int)
+  {
+    SIM_STATE s = sim_state();
+    s.lat = static_cast<float>(lat);
+    s.lon = static_cast<float>(lon);
+    s.lat_int = lat_int;
+    s.lon_int = lon_int;
+    return s;
+  }
+
   static SIM_STATE sim_state()
   {
     SIM_STATE s{};
@@ -115,12 +127,42 @@ TEST_F(SimStateFramesTest, topics_use_configured_uas_frames)
   EXPECT_EQ(velocity_body->snapshot().back().header.frame_id, "sim_body");
   EXPECT_EQ(velocity_local->snapshot().back().header.frame_id, "sim_map");
   EXPECT_EQ(global_position->snapshot().back().header.frame_id, "sim_body");
+  EXPECT_EQ(
+    global_position->snapshot().back().status.status,
+    sensor_msgs::msg::NavSatStatus::STATUS_FIX);
+  EXPECT_EQ(
+    global_position->snapshot().back().status.service,
+    sensor_msgs::msg::NavSatStatus::SERVICE_GPS);
 
   // SIM_STATE acceleration is body-frame (FRD) and must be rotated to base_link (FLU).
   const auto & accel = acceleration->snapshot().back().vector;
   EXPECT_DOUBLE_EQ(accel.x, 1.0);
   EXPECT_DOUBLE_EQ(accel.y, -2.0);
   EXPECT_DOUBLE_EQ(accel.z, -3.0);
+}
+
+TEST_F(SimStateFramesTest, global_position_uses_one_precision_source)
+{
+  // One int field is invalid (0): both coordinates must come from the float fields.
+  inject(sim_state_with(1.0, 2.0, 0, 300000000));
+  ASSERT_TRUE(global_position->wait_for(1));
+  auto fix = global_position->snapshot().back();
+  EXPECT_DOUBLE_EQ(fix.latitude, 1.0);
+  EXPECT_DOUBLE_EQ(fix.longitude, 2.0);
+
+  // The other int field is invalid (0): same rule.
+  inject(sim_state_with(1.0, 2.0, 100000000, 0));
+  ASSERT_TRUE(global_position->wait_for(2));
+  fix = global_position->snapshot().back();
+  EXPECT_DOUBLE_EQ(fix.latitude, 1.0);
+  EXPECT_DOUBLE_EQ(fix.longitude, 2.0);
+
+  // Both int fields are present: both coordinates use the higher precision values.
+  inject(sim_state_with(1.0, 2.0, 100000000, 200000000));
+  ASSERT_TRUE(global_position->wait_for(3));
+  fix = global_position->snapshot().back();
+  EXPECT_DOUBLE_EQ(fix.latitude, 10.0);
+  EXPECT_DOUBLE_EQ(fix.longitude, 20.0);
 }
 
 int main(int argc, char ** argv)
