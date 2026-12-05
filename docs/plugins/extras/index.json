@@ -2584,7 +2584,7 @@
         "name": "~/attitude",
         "type_name": "sensor_msgs::msg::Imu",
         "line": 51,
-        "description": "Publish IMU attitude (orientation + angular velocity) in ENU/base_link from MAVLink SIM_STATE.",
+        "description": "Publish IMU attitude (orientation + angular velocity) in the UAS base_link frame from MAVLink SIM_STATE.",
         "qos": {
           "kind": "inline",
           "config": "QoS(10)"
@@ -2594,7 +2594,7 @@
         "name": "~/acceleration",
         "type_name": "geometry_msgs::msg::Vector3Stamped",
         "line": 55,
-        "description": "Publish linear acceleration (m/s^2) in ENU/map from MAVLink SIM_STATE.",
+        "description": "Publish linear acceleration (m/s^2) in the UAS base_link frame from MAVLink SIM_STATE.",
         "qos": {
           "kind": "inline",
           "config": "QoS(10)"
@@ -2604,7 +2604,7 @@
         "name": "~/velocity_body",
         "type_name": "geometry_msgs::msg::TwistStamped",
         "line": 60,
-        "description": "Publish body-frame velocity (linear + angular) in base_link from MAVLink SIM_STATE.",
+        "description": "Publish body-frame velocity (linear + angular) in the UAS base_link frame from MAVLink SIM_STATE.",
         "qos": {
           "kind": "inline",
           "config": "QoS(10)"
@@ -2614,7 +2614,7 @@
         "name": "~/velocity_local",
         "type_name": "geometry_msgs::msg::TwistStamped",
         "line": 65,
-        "description": "Publish local-frame velocity (linear + angular) in ENU/map from MAVLink SIM_STATE.",
+        "description": "Publish local-frame velocity (linear + angular) in the UAS map frame from MAVLink SIM_STATE.",
         "qos": {
           "kind": "inline",
           "config": "QoS(10)"
@@ -2623,8 +2623,8 @@
       {
         "name": "~/global_position",
         "type_name": "sensor_msgs::msg::NavSatFix",
-        "line": 69,
-        "description": "Publish global position (WGS84 NavSatFix) from MAVLink SIM_STATE.",
+        "line": 70,
+        "description": "Publish global position (WGS84 NavSatFix) in the UAS base_link frame from MAVLink SIM_STATE.",
         "qos": {
           "kind": "inline",
           "config": "QoS(10)"
@@ -2642,7 +2642,7 @@
         "message_name": "SIM_STATE",
         "msg_id_expr": "mavlink::common::msg::SIM_STATE::MSG_ID",
         "dialect": "common",
-        "line": 88,
+        "line": 89,
         "msg_id": 108
       }
     ],

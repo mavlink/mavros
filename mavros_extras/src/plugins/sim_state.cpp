@@ -46,26 +46,27 @@ public:
   explicit SimStatePlugin(plugin::UASPtr uas_)
   : Plugin(uas_, "sim_state")
   {
-//! Publish IMU attitude (orientation + angular velocity) in ENU/base_link
-   //! from MAVLink SIM_STATE.
+//! Publish IMU attitude (orientation + angular velocity) in the UAS
+   //! base_link frame from MAVLink SIM_STATE.
     attitude_pub = node->create_publisher<sensor_msgs::msg::Imu>(
       "~/attitude", 10);
 
-   //! Publish linear acceleration (m/s^2) in ENU/map from MAVLink SIM_STATE.
+   //! Publish linear acceleration (m/s^2) in the UAS base_link frame from MAVLink SIM_STATE.
     acceleration_pub = node->create_publisher<geometry_msgs::msg::Vector3Stamped>(
       "~/acceleration", 10);
 
-   //! Publish body-frame velocity (linear + angular) in base_link from
-   //! MAVLink SIM_STATE.
+   //! Publish body-frame velocity (linear + angular) in the UAS base_link
+   //! frame from MAVLink SIM_STATE.
     velocity_body_pub = node->create_publisher<geometry_msgs::msg::TwistStamped>(
       "~/velocity_body", 10);
 
-   //! Publish local-frame velocity (linear + angular) in ENU/map from
-   //! MAVLink SIM_STATE.
+   //! Publish local-frame velocity (linear + angular) in the UAS map frame
+   //! from MAVLink SIM_STATE.
     velocity_local_pub = node->create_publisher<geometry_msgs::msg::TwistStamped>(
       "~/velocity_local", 10);
 
-   //! Publish global position (WGS84 NavSatFix) from MAVLink SIM_STATE.
+   //! Publish global position (WGS84 NavSatFix) in the UAS base_link frame
+   //! from MAVLink SIM_STATE.
     global_position_pub = node->create_publisher<sensor_msgs::msg::NavSatFix>(
       "~/global_position", 10);
   }
@@ -92,10 +93,10 @@ private:
   {
     const rclcpp::Time stamp = node->now();
 
-    // Publish attitude (orientation + angular velocity) in ENU/base_link
+    // Publish attitude (orientation + angular velocity) in the UAS base_link frame
     auto imu_msg = sensor_msgs::msg::Imu();
     imu_msg.header.stamp = stamp;
-    imu_msg.header.frame_id = "base_link";
+    imu_msg.header.frame_id = uas->get_base_link_frame_id();
     // SIM_STATE quaternion ordering: q1=w, q2=x, q3=y, q4=z (aircraft->NED)
     auto ned_aircraft_orientation = Eigen::Quaterniond(
       sim_state.q1, sim_state.q2, sim_state.q3, sim_state.q4);
@@ -114,13 +115,14 @@ private:
     imu_msg.linear_acceleration_covariance[0] = -1.0;
     attitude_pub->publish(imu_msg);
 
-    // Publish linear acceleration (m/s^2) in ENU/map
+    // Publish linear acceleration (m/s^2) in the UAS base_link frame
     auto accel_msg = geometry_msgs::msg::Vector3Stamped();
     accel_msg.header.stamp = stamp;
-    accel_msg.header.frame_id = "map";
-    auto acc_ned = Eigen::Vector3d(sim_state.xacc, sim_state.yacc, sim_state.zacc);
-    auto acc_enu = mavros::ftf::transform_frame_ned_enu(acc_ned);
-    tf2::toMsg(acc_enu, accel_msg.vector);
+    accel_msg.header.frame_id = uas->get_base_link_frame_id();
+    // SIM_STATE acceleration is body-frame (FRD); convert to the UAS base_link frame
+    auto acc_body = Eigen::Vector3d(sim_state.xacc, sim_state.yacc, sim_state.zacc);
+    auto acc_baselink = mavros::ftf::transform_frame_aircraft_baselink(acc_body);
+    tf2::toMsg(acc_baselink, accel_msg.vector);
     acceleration_pub->publish(accel_msg);
 
     // Compute velocities: NED -> ENU and ENU -> base_link
@@ -129,10 +131,10 @@ private:
     auto baselink_linear = mavros::ftf::transform_frame_enu_baselink(
       vel_enu, enu_baselink_orientation.inverse());
 
-    // Publish body velocity (base_link)
+    // Publish body velocity in the UAS base_link frame
     auto twist_body = geometry_msgs::msg::TwistStamped();
     twist_body.header.stamp = stamp;
-    twist_body.header.frame_id = "base_link";
+    twist_body.header.frame_id = uas->get_base_link_frame_id();
     tf2::toMsg(baselink_linear, twist_body.twist.linear);
     tf2::toMsg(gyro_flu, twist_body.twist.angular);
     velocity_body_pub->publish(twist_body);
@@ -140,7 +142,7 @@ private:
     // Publish local velocity (ENU)
     auto twist_local = geometry_msgs::msg::TwistStamped();
     twist_local.header.stamp = stamp;
-    twist_local.header.frame_id = "map";
+    twist_local.header.frame_id = uas->get_map_frame_id();
     tf2::toMsg(vel_enu, twist_local.twist.linear);
     auto enu_angular = mavros::ftf::transform_frame_baselink_enu(
       gyro_flu, enu_baselink_orientation);
@@ -150,7 +152,7 @@ private:
     // Publish global position as NavSatFix (lat, lon, alt)
     auto fix_msg = sensor_msgs::msg::NavSatFix();
     fix_msg.header.stamp = stamp;
-    fix_msg.header.frame_id = "base_link";
+    fix_msg.header.frame_id = uas->get_base_link_frame_id();
 
     // Prefer higher precision int fields when available
     const bool have_int_lat = sim_state.lat_int != 0;
