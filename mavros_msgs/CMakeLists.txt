@@ -74,6 +74,7 @@ set(msg_files
   msg/MagnetometerReporter.msg
   msg/ManualControl.msg
   msg/Mavlink.msg
+  msg/MissionState.msg
   msg/MountControl.msg
   msg/NavControllerOutput.msg
   msg/ObstacleDistance3D.msg
@@ -114,7 +115,7 @@ set(msg_files
   msg/WaypointList.msg
   msg/WaypointReached.msg
   msg/WheelOdomStamped.msg
-  # [[[end]]] (sum: lZuwMz8gIO)
+  # [[[end]]] (sum: yeWJwCjkh4)
 )
 
 set(srv_files

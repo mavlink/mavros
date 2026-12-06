@@ -411,6 +411,13 @@ void MissionBase::handle_mission_current(
       publish_waypoints();
     }
   }
+
+  // The mission state fields only concern the mission. Published after the
+  // current item above, so ~/state never runs ahead of the latched ~/waypoints.
+  if (lock.owns_lock()) {
+    lock.unlock();
+  }
+  publish_mission_state(mcur);
 }
 
 void MissionBase::handle_mission_item_reached(
