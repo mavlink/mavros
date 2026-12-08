@@ -199,7 +199,8 @@ private:
     ftf::quaternion_to_mavlink(q, hp.q);
 
     hp.time_usec = get_time_usec(req->header.stamp);
-    hp.altitude = req->geo.altitude * 1e3 + uas->data.ellipsoid_to_geoid_height(req->geo);
+    // GeoPoint.altitude is WGS84; SET_HOME_POSITION.altitude is MSL in mm.
+    hp.altitude = (req->geo.altitude + uas->data.ellipsoid_to_geoid_height(req->geo)) * 1e3;
     // [[[cog:
     // for f, m in (('latitude', '1e7'), ('longitude', '1e7')):
     //     cog.outl(f"hp.{f} = req->geo.{f} * {m};")

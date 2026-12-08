@@ -991,7 +991,7 @@
         "message_name": "SET_HOME_POSITION",
         "msg_id_expr": "mavlink::common::msg::SET_HOME_POSITION::MSG_ID",
         "dialect": "common",
-        "line": 220,
+        "line": 221,
         "msg_id": 243
       }
     ]

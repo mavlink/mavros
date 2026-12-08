@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <memory>
 #include <vector>
 
@@ -19,6 +20,7 @@ using mavros::uas::TestUAS;
 using mavros::uas::TopicCapture;
 using mavros::uas::UAS;
 using mavlink::common::msg::HOME_POSITION;
+using mavlink::common::msg::SET_HOME_POSITION;
 
 class HomePositionFrameTest : public TestUAS
 {
@@ -30,6 +32,7 @@ public:
   std::shared_ptr<mavros::std_plugins::HomePositionPlugin> plugin;
   std::vector<rclcpp::SubscriptionBase::SharedPtr> subs;
   std::shared_ptr<TopicCapture<mavros_msgs::msg::HomePosition>> home;
+  std::shared_ptr<CaptureBuffer> out;
 
   void SetUp() override
   {
@@ -42,12 +45,15 @@ public:
 
     home = mavros::uas::capture_topic<mavros_msgs::msg::HomePosition>(
       plugin->get_node(), "~/home", subs, rclcpp::QoS(10));
+    out = capture_sink(uas);
 
     add_node(uas);
     add_node(plugin->get_node());
     start_spin();
 
-    ASSERT_TRUE(mavros::uas::wait_connected(subs));
+    auto all_subs = subs;
+    all_subs.insert(all_subs.end(), sink_subs_.begin(), sink_subs_.end());
+    ASSERT_TRUE(mavros::uas::wait_connected(all_subs));
   }
 
   void TearDown() override
@@ -90,6 +96,35 @@ TEST_F(HomePositionFrameTest, home_header_uses_map_frame)
   ASSERT_TRUE(home->wait_for(1)) << "no ~/home received";
   const auto msg = home->snapshot().back();
   EXPECT_EQ(msg.header.frame_id, "home_map");
+}
+
+// SET_HOME_POSITION.altitude is MSL in millimeters, while GeoPoint.altitude
+// is WGS84 ellipsoid height in meters.
+TEST_F(HomePositionFrameTest, set_home_altitude_is_msl_millimeters)
+{
+  mavros_msgs::msg::HomePosition req;
+  req.header.stamp = rclcpp::Time(1, 0);
+  req.geo.latitude = 47.0;
+  req.geo.longitude = 8.0;
+  req.geo.altitude = 500.0;
+  req.position.z = 1.0;
+  req.orientation.w = 1.0;
+
+  auto pub = plugin->get_node()->create_publisher<mavros_msgs::msg::HomePosition>("~/set", 10);
+  ASSERT_TRUE(mavros::uas::wait_matched(pub));
+  pub->publish(req);
+
+  auto rmsg = TestUAS::wait_msgid(*out, SET_HOME_POSITION::MSG_ID);
+  ASSERT_EQ(rmsg.msgid, SET_HOME_POSITION::MSG_ID);
+
+  auto m = TestUAS::to_mavlink(rmsg);
+  SET_HOME_POSITION sent {};
+  mavlink::MsgMap map(m);
+  sent.deserialize(map);
+
+  const double geoid = uas->data.ellipsoid_to_geoid_height(req.geo);
+  ASSERT_GT(std::abs(geoid), 1.0);
+  EXPECT_EQ(sent.altitude, static_cast<int32_t>((req.geo.altitude + geoid) * 1e3));
 }
 
 int main(int argc, char ** argv)
