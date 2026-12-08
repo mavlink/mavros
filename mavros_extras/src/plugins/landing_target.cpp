@@ -198,7 +198,7 @@ public:
 
     auto sensor_qos = rclcpp::SensorDataQoS();
 
-    //! Publish landing target pose from MAVLink LANDING_TARGET.
+    //! Publish landing target pose from MAVLink LANDING_TARGET, if position_valid is set.
     land_target_pub =
       node->create_publisher<geometry_msgs::msg::PoseStamped>("~/pose_in", sensor_qos);
     //! Publish landing target size as Vector3Stamped.
@@ -423,23 +423,27 @@ private:
     pose.pose.position = tf2::toMsg(position);
     pose.pose.orientation = tf2::toMsg(orientation);
 
-    land_target_pub->publish(pose);
+    // MAVLink defines position_valid=0 as an angle-only target; x, y and z
+    // are undefined, so do not publish them as a valid pose.
+    if (land_target.position_valid) {
+      land_target_pub->publish(pose);
 
-    if (tf_send) {
-      geometry_msgs::msg::TransformStamped transform;
+      if (tf_send) {
+        geometry_msgs::msg::TransformStamped transform;
 
-      transform.header.stamp = pose.header.stamp;
-      transform.header.frame_id = "landing_target_" + std::to_string(
-        land_target.target_num);
-      transform.child_frame_id = tf_child_frame_id;
+        transform.header.stamp = pose.header.stamp;
+        transform.header.frame_id = "landing_target_" + std::to_string(
+          land_target.target_num);
+        transform.child_frame_id = tf_child_frame_id;
 
-      transform.transform.rotation = pose.pose.orientation;
-      geometry_msgs::msg::Point translation_p = tf2::toMsg(position);
-      transform.transform.translation.x = translation_p.x;
-      transform.transform.translation.y = translation_p.y;
-      transform.transform.translation.z = translation_p.z;
+        transform.transform.rotation = pose.pose.orientation;
+        geometry_msgs::msg::Point translation_p = tf2::toMsg(position);
+        transform.transform.translation.x = translation_p.x;
+        transform.transform.translation.y = translation_p.y;
+        transform.transform.translation.z = translation_p.z;
 
-      uas->tf2_broadcaster.sendTransform(transform);
+        uas->tf2_broadcaster.sendTransform(transform);
+      }
     }
 
     geometry_msgs::msg::Vector3Stamped tg_size_msg;

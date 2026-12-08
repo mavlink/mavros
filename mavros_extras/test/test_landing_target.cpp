@@ -133,6 +133,7 @@ TEST_F(LandingTargetTest, landing_target_from_the_fcu_is_published_in_enu)
   lt.y = 2.0f;
   lt.z = 3.0f;
   lt.q = {1.0f, 0.0f, 0.0f, 0.0f};
+  lt.position_valid = 1;
   inject(lt);
 
   ASSERT_TRUE(pose_in->wait_for(1));
@@ -168,6 +169,7 @@ TEST_F(LandingTargetTest, pose_and_marker_use_configured_frame)
   lt.y = 2.0f;
   lt.z = 3.0f;
   lt.q = {1.0f, 0.0f, 0.0f, 0.0f};
+  lt.position_valid = 1;
   inject(lt);
 
   ASSERT_TRUE(pose_in->wait_for(1));
@@ -208,6 +210,7 @@ TEST_F(LandingTargetTest, lt_marker_header_matches_pose)
   lt.y = 2.0f;
   lt.z = 3.0f;
   lt.q = {1.0f, 0.0f, 0.0f, 0.0f};
+  lt.position_valid = 1;
   inject(lt);
 
   ASSERT_TRUE(pose_in->wait_for(1));
@@ -217,6 +220,26 @@ TEST_F(LandingTargetTest, lt_marker_header_matches_pose)
   EXPECT_EQ(m.header.frame_id, "landing_target_1");
   EXPECT_EQ(m.header.frame_id, p.header.frame_id);
   EXPECT_EQ(m.header.stamp, p.header.stamp);
+}
+
+// MAVLink defines position_valid=0 as an angle-only target: x, y and z are
+// undefined and must not be published as a valid pose.
+TEST_F(LandingTargetTest, angle_only_target_does_not_publish_pose)
+{
+  LANDING_TARGET lt{};
+  lt.time_usec = 3000000;
+  lt.target_num = 3;
+  lt.frame = mavros::utils::enum_value(MAV_FRAME::LOCAL_NED);
+  lt.x = 1.0f;
+  lt.y = 2.0f;
+  lt.z = 3.0f;
+  lt.q = {1.0f, 0.0f, 0.0f, 0.0f};
+  lt.position_valid = 0;
+  inject(lt);
+
+  ASSERT_TRUE(marker->wait_for(1));
+  std::this_thread::sleep_for(300ms);
+  EXPECT_TRUE(pose_in->snapshot().empty());
 }
 
 TEST_F(LandingTargetTest, landing_target_from_another_system_is_ignored)

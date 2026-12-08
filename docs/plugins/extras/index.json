@@ -1440,7 +1440,7 @@
         "name": "~/pose_in",
         "type_name": "geometry_msgs::msg::PoseStamped",
         "line": 203,
-        "description": "Publish landing target pose from MAVLink LANDING_TARGET.",
+        "description": "Publish landing target pose from MAVLink LANDING_TARGET, if position_valid is set.",
         "qos": {
           "kind": "named",
           "name": "SensorDataQoS",
