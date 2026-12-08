@@ -68,7 +68,8 @@ public:
       "~/velocity_local", 10);
 
    //! Publish global position (WGS84 NavSatFix) in the UAS base_link frame from
-   //! MAVLink SIM_STATE; all-zero positions are reported as no fix.
+   //! MAVLink SIM_STATE. All-zero or non-finite positions are reported as no
+   //! fix; covariance is unknown when the position or altitude is not usable.
     global_position_pub = node->create_publisher<sensor_msgs::msg::NavSatFix>(
       "~/global_position", 10);
   }
@@ -173,6 +174,8 @@ private:
       (use_lat_int || std::isfinite(sim_state.lat)) &&
       (use_lon_int || std::isfinite(sim_state.lon)) &&
       (use_lat_int || use_lon_int || sim_state.lat != 0.0F || sim_state.lon != 0.0F);
+    // NavSatFix allows a NaN altitude, but then the vertical covariance is not known.
+    const bool have_altitude = std::isfinite(sim_state.alt);
     if (have_position) {
       fix_msg.status.status = sensor_msgs::msg::NavSatStatus::STATUS_FIX;
       fix_msg.status.service = sensor_msgs::msg::NavSatStatus::SERVICE_GPS;
@@ -184,7 +187,7 @@ private:
     // Covariance: use provided std devs if present (>0), otherwise unknown
     const double std_h = static_cast<double>(sim_state.std_dev_horz);
     const double std_v = static_cast<double>(sim_state.std_dev_vert);
-    if (have_position && std_h > 0.0 && std_v > 0.0) {
+    if (have_position && have_altitude && std_h > 0.0 && std_v > 0.0) {
       const double var_h = std_h * std_h;
       const double var_v = std_v * std_v;
       // Diagonal covariance: [x, y, z]

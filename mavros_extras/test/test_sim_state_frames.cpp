@@ -200,6 +200,36 @@ TEST_F(SimStateFramesTest, global_position_without_position_reports_no_fix)
   EXPECT_EQ(
     fix.position_covariance_type,
     sensor_msgs::msg::NavSatFix::COVARIANCE_TYPE_UNKNOWN);
+
+  // NaN longitude is also a missing position.
+  inject(sim_state_with(47.0, static_cast<double>(nan), 0, 0));
+  ASSERT_TRUE(global_position->wait_for(3));
+  fix = global_position->snapshot().back();
+  EXPECT_EQ(fix.status.status, sensor_msgs::msg::NavSatStatus::STATUS_NO_FIX);
+  EXPECT_EQ(
+    fix.position_covariance_type,
+    sensor_msgs::msg::NavSatFix::COVARIANCE_TYPE_UNKNOWN);
+
+  // A NaN float that is ignored because its int field is set does not matter.
+  inject(sim_state_with(static_cast<double>(nan), 8.0, 100000000, 0));
+  ASSERT_TRUE(global_position->wait_for(4));
+  fix = global_position->snapshot().back();
+  EXPECT_EQ(fix.status.status, sensor_msgs::msg::NavSatStatus::STATUS_FIX);
+  EXPECT_DOUBLE_EQ(fix.latitude, 10.0);
+  EXPECT_EQ(
+    fix.position_covariance_type,
+    sensor_msgs::msg::NavSatFix::COVARIANCE_TYPE_DIAGONAL_KNOWN);
+
+  // NaN altitude keeps the lat/lon fix but cannot support a known covariance.
+  auto no_altitude = sim_state_with(47.0, 8.0, 0, 0);
+  no_altitude.alt = nan;
+  inject(no_altitude);
+  ASSERT_TRUE(global_position->wait_for(5));
+  fix = global_position->snapshot().back();
+  EXPECT_EQ(fix.status.status, sensor_msgs::msg::NavSatStatus::STATUS_FIX);
+  EXPECT_EQ(
+    fix.position_covariance_type,
+    sensor_msgs::msg::NavSatFix::COVARIANCE_TYPE_UNKNOWN);
 }
 
 int main(int argc, char ** argv)

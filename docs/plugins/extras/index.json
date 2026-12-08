@@ -2623,8 +2623,8 @@
       {
         "name": "~/global_position",
         "type_name": "sensor_msgs::msg::NavSatFix",
-        "line": 72,
-        "description": "Publish global position (WGS84 NavSatFix) in the UAS base_link frame from MAVLink SIM_STATE; all-zero positions are reported as no fix.",
+        "line": 73,
+        "description": "Publish global position (WGS84 NavSatFix) in the UAS base_link frame from MAVLink SIM_STATE. All-zero or non-finite positions are reported as no fix; covariance is unknown when the position or altitude is not usable.",
         "qos": {
           "kind": "inline",
           "config": "QoS(10)"
@@ -2642,7 +2642,7 @@
         "message_name": "SIM_STATE",
         "msg_id_expr": "mavlink::common::msg::SIM_STATE::MSG_ID",
         "dialect": "common",
-        "line": 91,
+        "line": 92,
         "msg_id": 108
       }
     ],
