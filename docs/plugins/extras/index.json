@@ -2583,7 +2583,7 @@
       {
         "name": "~/attitude",
         "type_name": "sensor_msgs::msg::Imu",
-        "line": 51,
+        "line": 53,
         "description": "Publish IMU attitude (orientation + angular velocity) in the UAS base_link frame from MAVLink SIM_STATE.",
         "qos": {
           "kind": "inline",
@@ -2593,7 +2593,7 @@
       {
         "name": "~/acceleration",
         "type_name": "geometry_msgs::msg::Vector3Stamped",
-        "line": 55,
+        "line": 57,
         "description": "Publish linear acceleration (m/s^2) in the UAS base_link frame from MAVLink SIM_STATE.",
         "qos": {
           "kind": "inline",
@@ -2603,7 +2603,7 @@
       {
         "name": "~/velocity_body",
         "type_name": "geometry_msgs::msg::TwistStamped",
-        "line": 60,
+        "line": 62,
         "description": "Publish body-frame velocity (linear + angular) in the UAS base_link frame from MAVLink SIM_STATE.",
         "qos": {
           "kind": "inline",
@@ -2613,7 +2613,7 @@
       {
         "name": "~/velocity_local",
         "type_name": "geometry_msgs::msg::TwistStamped",
-        "line": 65,
+        "line": 67,
         "description": "Publish local-frame velocity (linear + angular) in the UAS map frame from MAVLink SIM_STATE.",
         "qos": {
           "kind": "inline",
@@ -2623,8 +2623,8 @@
       {
         "name": "~/global_position",
         "type_name": "sensor_msgs::msg::NavSatFix",
-        "line": 70,
-        "description": "Publish global position (WGS84 NavSatFix) in the UAS base_link frame from MAVLink SIM_STATE.",
+        "line": 73,
+        "description": "Publish global position (WGS84 NavSatFix) in the UAS base_link frame from MAVLink SIM_STATE. All-zero or non-finite positions are reported as no fix; covariance is unknown when the position or altitude is not usable.",
         "qos": {
           "kind": "inline",
           "config": "QoS(10)"
@@ -2642,7 +2642,7 @@
         "message_name": "SIM_STATE",
         "msg_id_expr": "mavlink::common::msg::SIM_STATE::MSG_ID",
         "dialect": "common",
-        "line": 89,
+        "line": 92,
         "msg_id": 108
       }
     ],

@@ -15,7 +15,7 @@ Currently verified with ArduCopter SITL.
 - `~/acceleration` [type: [geometry_msgs::msg::Vector3Stamped](https://docs.ros.org/en/rolling/p/geometry_msgs/msg/Vector3Stamped.html), qos: [QoS(10)](../qos.md#qos_10_)] - Publish linear acceleration (m/s^2) in the UAS base_link frame from MAVLink SIM_STATE.
 - `~/velocity_body` [type: [geometry_msgs::msg::TwistStamped](https://docs.ros.org/en/rolling/p/geometry_msgs/msg/TwistStamped.html), qos: [QoS(10)](../qos.md#qos_10_)] - Publish body-frame velocity (linear + angular) in the UAS base_link frame from MAVLink SIM_STATE.
 - `~/velocity_local` [type: [geometry_msgs::msg::TwistStamped](https://docs.ros.org/en/rolling/p/geometry_msgs/msg/TwistStamped.html), qos: [QoS(10)](../qos.md#qos_10_)] - Publish local-frame velocity (linear + angular) in the UAS map frame from MAVLink SIM_STATE.
-- `~/global_position` [type: [sensor_msgs::msg::NavSatFix](https://docs.ros.org/en/rolling/p/sensor_msgs/msg/NavSatFix.html), qos: [QoS(10)](../qos.md#qos_10_)] - Publish global position (WGS84 NavSatFix) in the UAS base_link frame from MAVLink SIM_STATE.
+- `~/global_position` [type: [sensor_msgs::msg::NavSatFix](https://docs.ros.org/en/rolling/p/sensor_msgs/msg/NavSatFix.html), qos: [QoS(10)](../qos.md#qos_10_)] - Publish global position (WGS84 NavSatFix) in the UAS base_link frame from MAVLink SIM_STATE. All-zero or non-finite positions are reported as no fix; covariance is unknown when the position or altitude is not usable.
 
 ## Subscribers
 - None

@@ -13,6 +13,8 @@
  * in the top-level LICENSE file of the MAVROS repository.
  */
 
+#include <cmath>
+
 #include "rcpputils/asserts.hpp"
 #include "mavros/mavros_uas.hpp"
 #include "mavros/plugin.hpp"
@@ -65,8 +67,9 @@ public:
     velocity_local_pub = node->create_publisher<geometry_msgs::msg::TwistStamped>(
       "~/velocity_local", 10);
 
-   //! Publish global position (WGS84 NavSatFix) in the UAS base_link frame
-   //! from MAVLink SIM_STATE.
+   //! Publish global position (WGS84 NavSatFix) in the UAS base_link frame from
+   //! MAVLink SIM_STATE. All-zero or non-finite positions are reported as no
+   //! fix; covariance is unknown when the position or altitude is not usable.
     global_position_pub = node->create_publisher<sensor_msgs::msg::NavSatFix>(
       "~/global_position", 10);
   }
@@ -154,26 +157,37 @@ private:
     fix_msg.header.stamp = stamp;
     fix_msg.header.frame_id = uas->get_base_link_frame_id();
 
-    // MAVLink marks 0 as invalid for both int fields, so use them only as a pair;
-    // otherwise take both coordinates from the float fields.
-    const bool have_int = sim_state.lat_int != 0 && sim_state.lon_int != 0;
-    if (have_int) {
-      fix_msg.latitude = static_cast<double>(sim_state.lat_int) / 1e7;
-      fix_msg.longitude = static_cast<double>(sim_state.lon_int) / 1e7;
-    } else {
-      fix_msg.latitude = static_cast<double>(sim_state.lat);
-      fix_msg.longitude = static_cast<double>(sim_state.lon);
-    }
+    // MAVLink defines the int fields independently: 0 means use the float field.
+    const bool use_lat_int = sim_state.lat_int != 0;
+    const bool use_lon_int = sim_state.lon_int != 0;
+    fix_msg.latitude = use_lat_int ?
+      static_cast<double>(sim_state.lat_int) / 1e7 :
+      static_cast<double>(sim_state.lat);
+    fix_msg.longitude = use_lon_int ?
+      static_cast<double>(sim_state.lon_int) / 1e7 :
+      static_cast<double>(sim_state.lon);
     fix_msg.altitude = static_cast<double>(sim_state.alt);
 
-    // SIM_STATE carries ground-truth coordinates and has no fix type; report a valid fix.
-    fix_msg.status.status = sensor_msgs::msg::NavSatStatus::STATUS_FIX;
-    fix_msg.status.service = sensor_msgs::msg::NavSatStatus::SERVICE_GPS;
+    // A real (0, 0) position cannot be told apart from an uninitialised simulator;
+    // treat all-zero as missing. Require finite values for whatever is used.
+    const bool have_position =
+      (use_lat_int || std::isfinite(sim_state.lat)) &&
+      (use_lon_int || std::isfinite(sim_state.lon)) &&
+      (use_lat_int || use_lon_int || sim_state.lat != 0.0F || sim_state.lon != 0.0F);
+    // NavSatFix allows a NaN altitude, but then the vertical covariance is not known.
+    const bool have_altitude = std::isfinite(sim_state.alt);
+    if (have_position) {
+      fix_msg.status.status = sensor_msgs::msg::NavSatStatus::STATUS_FIX;
+      fix_msg.status.service = sensor_msgs::msg::NavSatStatus::SERVICE_GPS;
+    } else {
+      fix_msg.status.status = sensor_msgs::msg::NavSatStatus::STATUS_NO_FIX;
+      fix_msg.status.service = 0;
+    }
 
     // Covariance: use provided std devs if present (>0), otherwise unknown
     const double std_h = static_cast<double>(sim_state.std_dev_horz);
     const double std_v = static_cast<double>(sim_state.std_dev_vert);
-    if (std_h > 0.0 && std_v > 0.0) {
+    if (have_position && have_altitude && std_h > 0.0 && std_v > 0.0) {
       const double var_h = std_h * std_h;
       const double var_v = std_v * std_v;
       // Diagonal covariance: [x, y, z]
