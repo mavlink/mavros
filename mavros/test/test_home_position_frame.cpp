@@ -123,8 +123,11 @@ TEST_F(HomePositionFrameTest, set_home_altitude_is_msl_millimeters)
   sent.deserialize(map);
 
   const double geoid = uas->data.ellipsoid_to_geoid_height(req.geo);
-  ASSERT_GT(std::abs(geoid), 1.0);
-  EXPECT_EQ(sent.altitude, static_cast<int32_t>((req.geo.altitude + geoid) * 1e3));
+  ASSERT_LT(geoid, -1.0);
+  EXPECT_EQ(sent.altitude, static_cast<int32_t>(std::lround((req.geo.altitude + geoid) * 1e3)));
+  // At 47N 8E the geoid is about 48 m above the ellipsoid, so MSL must be
+  // tens of meters lower; a millimeter-only shift would mean the units regressed.
+  EXPECT_LT(sent.altitude, static_cast<int32_t>((req.geo.altitude - 10.0) * 1e3));
 }
 
 int main(int argc, char ** argv)

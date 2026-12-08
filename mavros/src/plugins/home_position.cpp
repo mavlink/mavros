@@ -16,6 +16,7 @@
  * @{
  */
 
+#include <cmath>
 #include <memory>
 #include <tf2_eigen/tf2_eigen.hpp>
 
@@ -200,7 +201,8 @@ private:
 
     hp.time_usec = get_time_usec(req->header.stamp);
     // GeoPoint.altitude is WGS84; SET_HOME_POSITION.altitude is MSL in mm.
-    hp.altitude = (req->geo.altitude + uas->data.ellipsoid_to_geoid_height(req->geo)) * 1e3;
+    hp.altitude = static_cast<int32_t>(
+      std::lround((req->geo.altitude + uas->data.ellipsoid_to_geoid_height(req->geo)) * 1e3));
     // [[[cog:
     // for f, m in (('latitude', '1e7'), ('longitude', '1e7')):
     //     cog.outl(f"hp.{f} = req->geo.{f} * {m};")
