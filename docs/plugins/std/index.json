@@ -925,7 +925,7 @@
       {
         "name": "~/home",
         "type_name": "mavros_msgs::msg::HomePosition",
-        "line": 71,
+        "line": 72,
         "description": "Publish home position (HOME_POSITION). The local position, orientation and approach are in the UAS map frame.",
         "qos": {
           "kind": "named",
@@ -938,7 +938,7 @@
       {
         "name": "~/set",
         "type_name": "mavros_msgs::msg::HomePosition",
-        "line": 75,
+        "line": 76,
         "description": "Set home position (SET_HOME_POSITION).",
         "qos": {
           "kind": "inline",
@@ -950,7 +950,7 @@
       {
         "name": "~/req_update",
         "type_name": "std_srvs::srv::Trigger",
-        "line": 81,
+        "line": 82,
         "description": "Request home position update (MAV_CMD_GET_HOME_POSITION).",
         "qos": {
           "kind": "named",
@@ -963,7 +963,7 @@
       {
         "name": "cmd/command",
         "type_name": "mavros_msgs::srv::CommandLong",
-        "line": 66,
+        "line": 67,
         "description": "Client to request home position via command (MAV_CMD_GET_HOME_POSITION).",
         "qos": {
           "kind": "named",
@@ -980,7 +980,7 @@
         "message_name": "HOME_POSITION",
         "msg_id_expr": "mavlink::common::msg::HOME_POSITION::MSG_ID",
         "dialect": "common",
-        "line": 144,
+        "line": 145,
         "msg_id": 242
       }
     ],
@@ -991,7 +991,7 @@
         "message_name": "SET_HOME_POSITION",
         "msg_id_expr": "mavlink::common::msg::SET_HOME_POSITION::MSG_ID",
         "dialect": "common",
-        "line": 220,
+        "line": 223,
         "msg_id": 243
       }
     ]
