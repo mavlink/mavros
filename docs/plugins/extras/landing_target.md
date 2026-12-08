@@ -11,7 +11,7 @@ to the FCU and/or receive landing target tracking data coming from the FCU. Impl
 [MAVLink Landing Target Protocol](https://mavlink.io/en/services/landing_target.html).
 
 ## Publishers
-- `~/pose_in` [type: [geometry_msgs::msg::PoseStamped](https://docs.ros.org/en/rolling/p/geometry_msgs/msg/PoseStamped.html), qos: [SensorDataQoS](../qos.md#sensordataqos "SensorDataQoS QoS profile")] - Publish landing target pose from MAVLink LANDING_TARGET.
+- `~/pose_in` [type: [geometry_msgs::msg::PoseStamped](https://docs.ros.org/en/rolling/p/geometry_msgs/msg/PoseStamped.html), qos: [SensorDataQoS](../qos.md#sensordataqos "SensorDataQoS QoS profile")] - Publish landing target pose from MAVLink LANDING_TARGET, if position_valid is set.
 - `~/lt_marker` [type: [geometry_msgs::msg::Vector3Stamped](https://docs.ros.org/en/rolling/p/geometry_msgs/msg/Vector3Stamped.html), qos: [SensorDataQoS](../qos.md#sensordataqos "SensorDataQoS QoS profile")] - Publish landing target size as Vector3Stamped.
 
 ## Subscribers
