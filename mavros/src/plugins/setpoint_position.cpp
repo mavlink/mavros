@@ -211,7 +211,9 @@ private:
       type_mask,
       req->pose.position.latitude * 1e7,
       req->pose.position.longitude * 1e7,
-      req->pose.position.altitude,
+      // GeoPoint.altitude is WGS84; GLOBAL_INT takes MSL.
+      req->pose.position.altitude +
+      uas->data.ellipsoid_to_geoid_height(req->pose.position),
       Eigen::Vector3d::Zero(),
       Eigen::Vector3d::Zero(),
       ftf::quaternion_get_yaw(q),
