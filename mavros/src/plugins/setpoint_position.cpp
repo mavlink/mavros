@@ -74,7 +74,8 @@ public:
       "~/local", sensor_qos, std::bind(
         &SetpointPositionPlugin::setpoint_cb, this,
         _1));
-    //! Global position setpoint (SET_POSITION_TARGET_GLOBAL_INT).
+    //! Global position setpoint (SET_POSITION_TARGET_GLOBAL_INT). Altitude is
+    //! WGS84 ellipsoid height and is converted to AMSL.
     setpointg_sub = node->create_subscription<geographic_msgs::msg::GeoPoseStamped>(
       "~/global",
       sensor_qos, std::bind(
@@ -211,7 +212,9 @@ private:
       type_mask,
       req->pose.position.latitude * 1e7,
       req->pose.position.longitude * 1e7,
-      req->pose.position.altitude,
+      // GeoPoint.altitude is WGS84; GLOBAL_INT takes MSL.
+      req->pose.position.altitude +
+      uas->data.ellipsoid_to_geoid_height(req->pose.position),
       Eigen::Vector3d::Zero(),
       Eigen::Vector3d::Zero(),
       ftf::quaternion_get_yaw(q),

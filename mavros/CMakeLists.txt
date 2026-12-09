@@ -386,6 +386,14 @@ if(BUILD_TESTING)
     ${std_srvs_TARGETS}
   )
 
+  ament_add_gtest(mavros-plugin-setpoint-global-altitude test/test_setpoint_global_altitude.cpp)
+  target_link_libraries(mavros-plugin-setpoint-global-altitude
+    mavros
+    ${geographic_msgs_TARGETS}
+    ${geometry_msgs_TARGETS}
+    ${mavros_msgs_TARGETS}
+  )
+
   ament_add_gtest(mavros-plugin-sys-time test/test_sys_time.cpp)
   target_link_libraries(mavros-plugin-sys-time
     mavros
