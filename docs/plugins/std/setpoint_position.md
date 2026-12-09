@@ -14,7 +14,7 @@ Send setpoint positions to FCU controller. Uses the
 
 ## Subscribers
 - `~/local` [type: [geometry_msgs::msg::PoseStamped](https://docs.ros.org/en/rolling/p/geometry_msgs/msg/PoseStamped.html), qos: [SensorDataQoS](../qos.md#sensordataqos "SensorDataQoS QoS profile")] - Local position setpoint (SET_POSITION_TARGET_LOCAL_NED).
-- `~/global` [type: [geographic_msgs::msg::GeoPoseStamped](https://docs.ros.org/en/rolling/p/geographic_msgs/msg/GeoPoseStamped.html), qos: [SensorDataQoS](../qos.md#sensordataqos "SensorDataQoS QoS profile")] - Global position setpoint (SET_POSITION_TARGET_GLOBAL_INT).
+- `~/global` [type: [geographic_msgs::msg::GeoPoseStamped](https://docs.ros.org/en/rolling/p/geographic_msgs/msg/GeoPoseStamped.html), qos: [SensorDataQoS](../qos.md#sensordataqos "SensorDataQoS QoS profile")] - Global position setpoint (SET_POSITION_TARGET_GLOBAL_INT). Altitude is WGS84 ellipsoid height and is converted to AMSL.
 - `~/global_to_local` [type: [geographic_msgs::msg::GeoPoseStamped](https://docs.ros.org/en/rolling/p/geographic_msgs/msg/GeoPoseStamped.html), qos: [SensorDataQoS](../qos.md#sensordataqos "SensorDataQoS QoS profile")] - Global setpoint converted to local setpoint (SET_POSITION_TARGET_LOCAL_NED).
 - `global_position/global` [type: [sensor_msgs::msg::NavSatFix](https://docs.ros.org/en/rolling/p/sensor_msgs/msg/NavSatFix.html), qos: [SensorDataQoS](../qos.md#sensordataqos "SensorDataQoS QoS profile")] - Current global position used for conversion.
 - `local_position/pose` [type: [geometry_msgs::msg::PoseStamped](https://docs.ros.org/en/rolling/p/geometry_msgs/msg/PoseStamped.html), qos: [SensorDataQoS](../qos.md#sensordataqos "SensorDataQoS QoS profile")] - Current local position used for conversion.

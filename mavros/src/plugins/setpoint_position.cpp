@@ -74,7 +74,8 @@ public:
       "~/local", sensor_qos, std::bind(
         &SetpointPositionPlugin::setpoint_cb, this,
         _1));
-    //! Global position setpoint (SET_POSITION_TARGET_GLOBAL_INT).
+    //! Global position setpoint (SET_POSITION_TARGET_GLOBAL_INT). Altitude is
+    //! WGS84 ellipsoid height and is converted to AMSL.
     setpointg_sub = node->create_subscription<geographic_msgs::msg::GeoPoseStamped>(
       "~/global",
       sensor_qos, std::bind(

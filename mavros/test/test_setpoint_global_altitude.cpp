@@ -9,11 +9,9 @@
 
 #include <gtest/gtest.h>
 
-#include <cmath>
+#include <chrono>
 #include <memory>
-#include <vector>
 
-#include "test_geoid_dataset.hpp"
 #include "test_plugin_helpers.hpp"
 #include "../src/plugins/setpoint_position.cpp"  // NOLINT(build/include)
 
@@ -31,7 +29,6 @@ public:
 
   void SetUp() override
   {
-    mavros::uas::skip_without_geoid_dataset();
     uas = create_uas();
     plugin = std::make_shared<mavros::std_plugins::SetpointPositionPlugin>(uas.get());
     register_plugin(uas, plugin);
@@ -74,9 +71,14 @@ TEST_F(SetpointGlobalAltitudeTest, global_altitude_is_sent_as_msl)
 
   auto pub = node->create_publisher<geographic_msgs::msg::GeoPoseStamped>("~/global", 10);
   ASSERT_TRUE(mavros::uas::wait_matched(pub));
-  pub->publish(req);
 
-  auto rmsg = TestUAS::wait_msgid(*out, SET_POSITION_TARGET_GLOBAL_INT::MSG_ID);
+  // A single sample can be dropped on a busy runner, republish until captured.
+  mavros_msgs::msg::Mavlink rmsg;
+  for (int attempt = 0; attempt < 20 && rmsg.msgid == 0; ++attempt) {
+    pub->publish(req);
+    rmsg = TestUAS::wait_msgid(
+      *out, SET_POSITION_TARGET_GLOBAL_INT::MSG_ID, std::chrono::milliseconds(100));
+  }
   ASSERT_EQ(rmsg.msgid, SET_POSITION_TARGET_GLOBAL_INT::MSG_ID);
   const auto sent = decode(rmsg);
 
