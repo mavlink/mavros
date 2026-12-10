@@ -312,8 +312,21 @@ void UAS::plugin_route(const mavlink_message_t * mmsg, const Framing framing)
     return;
   }
 
+  // Handlers are fed with data from the link, which may be malformed or hostile.
+  // An exception escaping here would unwind into the executor and terminate the
+  // whole node, so contain it: one bad message must not stop the others.
   for (auto & info : it->second) {
-    std::get<3>(info)(mmsg, framing);
+    try {
+      std::get<3>(info)(mmsg, framing);
+    } catch (const std::exception & ex) {
+      RCLCPP_ERROR_THROTTLE(
+        get_logger(), *get_clock(), 5000,
+        "UAS: handler for msgid %u threw, message dropped: %s", mmsg->msgid, ex.what());
+    } catch (...) {
+      RCLCPP_ERROR_THROTTLE(
+        get_logger(), *get_clock(), 5000,
+        "UAS: handler for msgid %u threw an unknown exception, message dropped", mmsg->msgid);
+    }
   }
 }
 
@@ -490,12 +503,16 @@ void UAS::recv_message(mavros_msgs::msg::Mavlink::UniquePtr rmsg)
 {
   mavlink::mavlink_message_t msg;
 
-  auto ok = mavros_msgs::mavlink::convert(*rmsg, msg);
-  rcpputils::assert_true(ok, "conversion error");
-
-  if (ok) {
-    plugin_route(&msg, static_cast<mavconn::Framing>(rmsg->framing_status));
+  // Anyone can publish to mavlink_source, do not let a malformed message
+  // (e.g. a partial signature block) take the node down.
+  if (!mavros_msgs::mavlink::convert(*rmsg, msg)) {
+    RCLCPP_ERROR_THROTTLE(
+      get_logger(), *get_clock(), 5000,
+      "UAS: malformed Mavlink message from %s dropped", uas_url.c_str());
+    return;
   }
+
+  plugin_route(&msg, static_cast<mavconn::Framing>(rmsg->framing_status));
 }
 
 void UAS::send_message(const mavlink::Message & obj, const uint8_t src_compid)
