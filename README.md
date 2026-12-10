@@ -102,8 +102,8 @@ Ask questions (not bug reports) on:
 - [PX4 Discuss](https://discuss.px4.io/)
 - [PX4 Slack](https://slack.px4.io/)
 - [ArduPilot Discuss](https://discuss.ardupilot.org/)
-- [COEX support chat](https://t.me/COEXHelpdesk) (Telegram) - PX4 and Clover drones, by Copter Express
-- [Flix chat](https://t.me/opensourcequadcopterchat) (Telegram) - the Flix open source quadcopter, by Oleg Kalachev
+- [DroneCode](https://t.me/DroneCode) (Telegram) - PX4 community
+- [Flix](https://t.me/opensourcequadcopter) (Telegram) - the [open source quadcopter](https://quadcopter.dev/) project
 
 ## CI status
 
