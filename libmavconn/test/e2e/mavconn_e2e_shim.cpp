@@ -58,11 +58,11 @@ struct RxMsg
 
 struct Shim
 {
-  explicit Shim(std::shared_ptr<mavconn::MAVConnUDP> c)
+  explicit Shim(mavconn::MAVConnInterface::Ptr c)
   : conn(std::move(c))
   {}
 
-  std::shared_ptr<mavconn::MAVConnUDP> conn;
+  mavconn::MAVConnInterface::Ptr conn;
   std::mutex mutex;
   std::condition_variable cond;
   std::deque<RxMsg> rx_queue;
@@ -73,19 +73,9 @@ inline Shim * as_shim(void * handle)
   return static_cast<Shim *>(handle);
 }
 
-}  // namespace
-
-extern "C"
+//! Start the link and queue what it receives.
+void * connect_shim(mavconn::MAVConnInterface::Ptr conn)
 {
-void * mavconn_udp_create(
-  uint8_t sysid, uint8_t compid,
-  uint16_t bind_port, const char * remote_host, uint16_t remote_port)
-{
-  auto conn = std::make_shared<mavconn::MAVConnUDP>(
-    sysid, compid,
-    "0.0.0.0", bind_port,
-    std::string(remote_host ? remote_host : ""), remote_port);
-
   auto shim = std::make_unique<Shim>(conn);
   Shim * shim_ptr = shim.get();
 
@@ -107,6 +97,45 @@ void * mavconn_udp_create(
     });
 
   return shim.release();
+}
+
+}  // namespace
+
+extern "C"
+{
+void * mavconn_udp_create(
+  uint8_t sysid, uint8_t compid,
+  uint16_t bind_port, const char * remote_host, uint16_t remote_port)
+{
+  auto conn = std::make_shared<mavconn::MAVConnUDP>(
+    sysid, compid,
+    "0.0.0.0", bind_port,
+    std::string(remote_host ? remote_host : ""), remote_port);
+
+  return connect_shim(conn);
+}
+
+// Any link libmavconn can open from a URL (tcp, ws, wss, ...).
+// Returns nullptr if the URL cannot be opened.
+void * mavconn_url_create(const char * url, uint8_t sysid, uint8_t compid)
+{
+  try {
+    return connect_shim(mavconn::MAVConnInterface::open_url_no_connect(url, sysid, compid));
+  } catch (const mavconn::DeviceError &) {
+    return nullptr;
+  }
+}
+
+int mavconn_is_connected(void * handle)
+{
+  auto * shim = as_shim(handle);
+  return (shim && shim->conn->is_connected()) ? 1 : 0;
+}
+
+int mavconn_peer_count(void * handle)
+{
+  auto * shim = as_shim(handle);
+  return shim ? static_cast<int>(shim->conn->get_peers().size()) : -1;
 }
 
 int mavconn_poll_rx(void * handle, RxMsg * out, int timeout_ms)
@@ -149,7 +178,7 @@ int mavconn_send_heartbeat(
 
   try {
     // base-class convenience overload uses the object's own compid
-    static_cast<mavconn::MAVConnInterface &>(*shim->conn).send_message(hb);
+    shim->conn->send_message(hb);
   } catch (const std::length_error &) {
     return -2;
   }

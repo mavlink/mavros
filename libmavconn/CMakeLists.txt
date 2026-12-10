@@ -145,9 +145,12 @@ if(BUILD_TESTING)
     console_bridge::console_bridge
   )
 
-  # pymavlink-referenced byte-stream e2e test.
-  # Small ctypes shim over MAVConnUDP; the pytest skips cleanly when pymavlink
-  # (a pip package) is not installed, so CI/buildfarm stays green.
+  # End-to-end tests against independent implementations, through a small
+  # ctypes shim over the links:
+  # - byte streams checked with pymavlink as the reference;
+  # - WebSocket (ws, wss) interoperability with the Python "websockets" library.
+  # Each pytest module skips cleanly when its Python package is not installed
+  # (pymavlink is pip-only), so CI/buildfarm stays green.
   add_library(mavconn_e2e_shim SHARED test/e2e/mavconn_e2e_shim.cpp)
   target_link_libraries(mavconn_e2e_shim
     mavconn
