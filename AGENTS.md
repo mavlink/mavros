@@ -26,6 +26,8 @@ Guidance for coding agents in this repository.
   - interfaces: `mavros_msgs`
   - transport/link: `libmavconn`
   - CI covers packages: `libmavconn`, `mavros`, `mavros_extras`, `mavros_px4_events`
+  - SITL tests: `test_mavros` (not released). It flies a pinned ArduPilot SITL binary; the test is
+    skipped unless `MAVROS_TEST_SITL=1`, and runs in the separate `SITL` workflow.
 
 ## Build And Test
 

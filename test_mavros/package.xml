@@ -1,44 +1,38 @@
 <?xml version="1.0"?>
-<package format="2">
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
   <name>test_mavros</name>
-  <version>1.20.1</version>
-  <description>Tests for MAVROS package</description>
+  <version>2.17.0</version>
+  <description>
+    Tests of MAVROS against a real autopilot running as a simulation (SITL)
+  </description>
 
   <maintainer email="vooon341@gmail.com">Vladimir Ermakov</maintainer>
-  <author email="n.marques21@hotmail.com">Nuno Marques</author>
-  <author email="vooon341@gmail.com">Vladimir Ermakov</author>
 
-  <license>BSD</license>
   <license>GPLv3</license>
   <license>LGPLv3</license>
+  <license>BSD</license>
 
-  <!-- <url type="website">http://wiki.ros.org/test_mavros</url> -->
+  <url type="website">https://mavros.readthedocs.io/</url>
   <url type="repository">https://github.com/mavlink/mavros.git</url>
   <url type="bugtracker">https://github.com/mavlink/mavros/issues</url>
 
-  <buildtool_depend>catkin</buildtool_depend>
+  <author email="vooon341@gmail.com">Vladimir Ermakov</author>
 
-  <build_depend>angles</build_depend>
-  <build_depend>cmake_modules</build_depend>
-  <depend>roscpp</depend>
-  <depend>std_msgs</depend>
-  <depend>geometry_msgs</depend>
-  <depend>tf2_ros</depend>
-  <depend>mavros</depend>
-  <depend>mavros_extras</depend>
-  <depend>eigen</depend>
-  <depend>eigen_conversions</depend>
-  <depend>control_toolbox</depend>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>ament_cmake_python</buildtool_depend>
 
-  <!-- fails prerelease build
-  <exec_depend>px4</exec_depend>
-  <exec_depend>rotors_simulator</exec_depend>
-  -->
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>mavros</exec_depend>
+  <exec_depend>mavros_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
 
-  <!--<test_depend>gtest</test_depend> -->
-  <!--<test_depend>mavros</test_depend> -->
-  <!--<test_depend>mavros_extras</test_depend> -->
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>ament_lint_auto</test_depend>
+  <test_depend>ament_lint_common</test_depend>
 
   <export>
+    <build_type>ament_cmake</build_type>
   </export>
 </package>
