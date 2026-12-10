@@ -176,7 +176,7 @@ std::string to_string(MAV_AUTOPILOT e)
 // ]]]
 
 //! MAV_TYPE values
-static const std::array<const std::string, 43> mav_type_strings{{
+static const std::array<const std::string, 49> mav_type_strings{{
 /*  0 */ "Generic micro air vehicle",
 /*  1 */ "Fixed wing aircraft",
 /*  2 */ "Quadrotor",
@@ -220,6 +220,14 @@ static const std::array<const std::string, 43> mav_type_strings{{
 /* 40 */ "IMU",
 /* 41 */ "GPS",
 /* 42 */ "Winch",
+/* 43 */ "Generic multirotor that does not fit into a specific type or whose type is unknown",
+/* 44 */
+  "Illuminator. An illuminator is a light source that is used for lighting up dark areas external to the system: e.g. a torch or searchlight (as opposed to a light source for illuminating the system itself",
+/* 45 */ "Orbiter spacecraft. Includes satellites orbiting terrestrial and extra",
+/* 46 */ "A generic four",
+/* 47 */
+  "VTOL hybrid of helicopter and autogyro. It has a main rotor for lift and separate propellers for forward flight. The rotor must be powered for hover but can autorotate in cruise flight. See: https:",
+/* 48 */ "Gripper",
 }};
 
 
@@ -232,7 +240,7 @@ std::string to_string(MAV_TYPE e)
 
   return mav_type_strings[idx];
 }
-// [[[end]]] (sum: W8sfX7Bdu3)
+// [[[end]]] (sum: it6eUy8hbT)
 
 // [[[cog:
 // ename = 'MAV_TYPE'
@@ -240,7 +248,7 @@ std::string to_string(MAV_TYPE e)
 // ]]]
 
 //! MAV_TYPE values
-static const std::array<const std::string, 43> mav_type_names{{
+static const std::array<const std::string, 49> mav_type_names{{
 /*  0 */ "GENERIC",
 /*  1 */ "FIXED_WING",
 /*  2 */ "QUADROTOR",
@@ -284,6 +292,12 @@ static const std::array<const std::string, 43> mav_type_names{{
 /* 40 */ "IMU",
 /* 41 */ "GPS",
 /* 42 */ "WINCH",
+/* 43 */ "GENERIC_MULTIROTOR",
+/* 44 */ "ILLUMINATOR",
+/* 45 */ "SPACECRAFT_ORBITER",
+/* 46 */ "GROUND_QUADRUPED",
+/* 47 */ "VTOL_GYRODYNE",
+/* 48 */ "GRIPPER",
 }};
 
 std::string enum_to_name(MAV_TYPE e)
@@ -295,7 +309,7 @@ std::string enum_to_name(MAV_TYPE e)
 
   return mav_type_names[idx];
 }
-// [[[end]]] (sum: 38mGlfBGkS)
+// [[[end]]] (sum: rO9Z7qYHy6)
 
 // [[[cog:
 // ename = 'MAV_STATE'
@@ -696,6 +710,7 @@ static const std::unordered_map<typename std::underlying_type<MAV_COMPONENT>::ty
   {159, "QX1_GIMBAL"},
   {160, "FLARM"},
   {161, "PARACHUTE"},
+  {169, "WINCH"},
   {171, "GIMBAL2"},
   {172, "GIMBAL3"},
   {173, "GIMBAL4"},
@@ -724,9 +739,10 @@ static const std::unordered_map<typename std::underlying_type<MAV_COMPONENT>::ty
   {240, "UDP_BRIDGE"},
   {241, "UART_BRIDGE"},
   {242, "TUNNEL_NODE"},
+  {243, "ILLUMINATOR"},
   {250, "SYSTEM_CONTROL"},
 }};
-// [[[end]]] (sum: Oma6mJqHlK)
+// [[[end]]] (sum: LWfrLmqgCZ)
 
 std::string to_string(MAV_COMPONENT e)
 {

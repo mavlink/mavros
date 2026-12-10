@@ -7,13 +7,13 @@
 # mavros_cog.idl_decl_enum('MAV_ODID_CLASSIFICATION_TYPE', 'CLASSIFICATION_TYPE_')
 # ]]]
 # MAV_ODID_OPERATOR_LOCATION_TYPE
-uint8 LOCATION_TYPE_TAKEOFF = 0          # The location of the operator is the same as the take-off location.
-uint8 LOCATION_TYPE_LIVE_GNSS = 1        # The location of the operator is based on live GNSS data.
-uint8 LOCATION_TYPE_FIXED = 2            # The location of the operator is a fixed location.
+uint8 LOCATION_TYPE_TAKEOFF = 0          # The location/altitude of the operator is the same as the take-off location.
+uint8 LOCATION_TYPE_LIVE_GNSS = 1        # The location/altitude of the operator is dynamic. E.g. based on live GNSS data.
+uint8 LOCATION_TYPE_FIXED = 2            # The location/altitude of the operator are fixed values.
 # MAV_ODID_CLASSIFICATION_TYPE
 uint8 CLASSIFICATION_TYPE_UNDECLARED = 0 # The classification type for the UA is undeclared.
 uint8 CLASSIFICATION_TYPE_EU = 1         # The classification type for the UA follows EU (European Union) specifications.
-# [[[end]]] (sum: UYA0B52q4Y)
+# [[[end]]] (sum: dSFQcuaGZD)
 
 std_msgs/Header header
 string id_or_mac
