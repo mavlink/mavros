@@ -16,7 +16,14 @@
  */
 
 #include <algorithm>
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/socket.h>
+#include <sys/types.h>
+#endif
+
 #include <cassert>
+#include <cerrno>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <utility>
@@ -105,6 +112,7 @@ MAVConnUDP::MAVConnUDP(
   tx_in_progress(false),
   tx_q{},
   tx_target_idx(0),
+  tx_head_ready(false),
   tx_batch_count(1),
   tx_error_count(0),
   rx_buf{}
@@ -245,16 +253,57 @@ void MAVConnUDP::enqueue(const char * who, PeerId peer, Args && ... args)
   {
     std::lock_guard<std::mutex> lock(mutex);
 
-    if (tx_q.size() >= MAX_TXQ_SIZE) {
-      throw std::length_error(std::string("MAVConnUDP::") + who + ": TX queue overflow");
-    }
+    size_t first_target = 0;
 
-    tx_q.emplace_back(peer, std::forward<Args>(args)...);
-    // Only the producer that turns the queue from idle to active posts a send
-    // handler; an in-progress chain drains everything enqueued meanwhile.
-    if (!tx_in_progress) {
+#if defined(__unix__) || defined(__APPLE__)
+    // Fast path: nothing is waiting, so the datagram goes out right here, in
+    // the caller's thread, with one system call per target. No queue node, no
+    // handler, no wakeup of the io thread. The queue is only for a socket
+    // buffer that is full, and for batching.
+    if (!tx_in_progress && batch_size == 0 && socket.is_open()) {
+      MsgBuffer buf(std::forward<Args>(args)...);
+
+      build_targets_locked(peer, tx_now_targets);
+      const size_t count = tx_now_targets.size();
+      for (; first_target < count; first_target++) {
+        const auto & ep = tx_now_targets[first_target];
+        const ssize_t n = ::sendto(
+          socket.native_handle(), buf.dpos(), buf.nbytes(), MSG_DONTWAIT | MSG_NOSIGNAL,
+          ep.data(), ep.size());
+        if (n >= 0) {
+          iostat_tx_add(n);
+        } else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) {
+          break;    // the rest waits in the queue for the socket
+        } else if (tx_error_count++ % 1000 == 0) {
+          // The destination may be one we learned from the network. An error
+          // for one datagram to one remote is not a reason to take the link down.
+          CONSOLE_BRIDGE_logWarn(
+            PFXd "sendto: %s, dropping datagram (%zu errors)", conn_id,
+            std::strerror(errno), tx_error_count);
+        }
+      }
+      if (first_target >= count) {
+        return;
+      }
+
+      tx_q.emplace_back(peer, buf);
+      tx_q.back().first_target = first_target;
       tx_in_progress = true;
       start_chain = true;
+    } else   // NOLINT(readability/braces)
+#endif
+    {
+      if (tx_q.size() >= MAX_TXQ_SIZE) {
+        throw std::length_error(std::string("MAVConnUDP::") + who + ": TX queue overflow");
+      }
+
+      tx_q.emplace_back(peer, std::forward<Args>(args)...);
+      // Only the producer that turns the queue from idle to active posts a send
+      // handler; an in-progress chain drains everything enqueued meanwhile.
+      if (!tx_in_progress) {
+        tx_in_progress = true;
+        start_chain = true;
+      }
     }
   }
   if (start_chain) {
@@ -600,6 +649,61 @@ void MAVConnUDP::do_recvfrom()
   }
 
   auto sthis = shared_from_this();
+
+#if defined(__unix__) || defined(__APPLE__)
+  // Wait until the socket is readable, then take all that is there: one trip
+  // through the reactor per burst of datagrams, not one per datagram.
+  socket.async_wait(
+    udp::socket::wait_read,
+    [sthis](error_code error) {
+      if (error) {
+        if (error == asio::error::operation_aborted || !sthis->is_open()) {
+          return;
+        }
+        CONSOLE_BRIDGE_logError(PFXd "receive: %s", sthis->conn_id, error.message().c_str());
+        sthis->close();
+        return;
+      }
+
+      // bounded, so that other links on a shared io thread get their turn
+      for (int i = 0; i < RX_BURST; i++) {
+        ssize_t n;
+        int err;
+        {
+          // close() runs under the same mutex: the descriptor stays ours
+          std::lock_guard<std::mutex> lock(sthis->mutex);
+          if (!sthis->socket.is_open()) {
+            return;
+          }
+
+          sthis->recv_ep = udp::endpoint();
+          sthis->recv_ep.resize(sthis->recv_ep.capacity());
+          socklen_t addr_len = sthis->recv_ep.capacity();
+          n = ::recvfrom(
+            sthis->socket.native_handle(), sthis->rx_buf.data(), sthis->rx_buf.size(),
+            MSG_DONTWAIT, sthis->recv_ep.data(), &addr_len);
+          err = errno;
+          if (n >= 0) {
+            sthis->recv_ep.resize(addr_len);
+          }
+        }
+
+        if (n >= 0) {
+          sthis->handle_datagram(n);
+        } else if (err == EAGAIN || err == EWOULDBLOCK) {
+          break;
+        } else if (err == EBADF || err == ENOTSOCK) {
+          return;
+        } else if (err != EINTR) {
+          // ICMP errors of earlier sends are reported here; the link goes on
+          CONSOLE_BRIDGE_logDebug(
+            PFXd "receive: %s, continuing", sthis->conn_id, std::strerror(err));
+        }
+      }
+
+      sthis->do_recvfrom();
+    });
+#else
   socket.async_receive_from(
     buffer(rx_buf),
     recv_ep,
@@ -623,6 +727,7 @@ void MAVConnUDP::do_recvfrom()
       sthis->handle_datagram(bytes_transferred);
       sthis->do_recvfrom();
     });
+#endif
 }
 
 void MAVConnUDP::do_sendto()
@@ -635,8 +740,10 @@ void MAVConnUDP::do_sendto()
       return;
     }
 
-    if (tx_target_idx == 0) {
+    if (!tx_head_ready) {
       build_targets_locked(tx_q.front().peer, tx_targets);
+      // some of the targets may have got it already, see enqueue()
+      tx_target_idx = tx_q.front().first_target;
     }
 
     if (tx_target_idx < tx_targets.size()) {
@@ -652,14 +759,18 @@ void MAVConnUDP::do_sendto()
   // Batching takes what is already waiting for the same destination: under
   // load that saves a system call and the IP/UDP headers per message, and an
   // idle link sends each message at once as before.
-  if (tx_target_idx == 0) {
+  if (!tx_head_ready) {
     const PeerId peer = tx_q.front().peer;
     size_t total = 0;
+
+    tx_head_ready = true;
 
     tx_bufs.clear();
     for (auto & item : tx_q) {
       const size_t nbytes = item.buf.nbytes();
-      if (!tx_bufs.empty() && (item.peer != peer || total + nbytes > batch_size)) {
+      if (!tx_bufs.empty() &&
+        (item.peer != peer || item.first_target != 0 || total + nbytes > batch_size))
+      {
         break;
       }
       tx_bufs.emplace_back(item.buf.dpos(), nbytes);
@@ -709,6 +820,7 @@ void MAVConnUDP::do_sendto()
             sthis->tx_q.begin(),
             sthis->tx_q.begin() + std::min(sthis->tx_batch_count, sthis->tx_q.size()));
           sthis->tx_target_idx = 0;
+          sthis->tx_head_ready = false;
         }
       }
 

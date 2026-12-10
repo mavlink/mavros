@@ -82,6 +82,8 @@ public:
    * less the IPv6 and UDP headers, which passes any path unfragmented.
    */
   static constexpr size_t MAX_BATCH_SIZE = 1232;
+  //! Datagrams taken from the socket in one go before other handlers run.
+  static constexpr int RX_BURST = 32;
   //! Destinations of one message kept without a heap allocation.
   static constexpr size_t INLINE_TARGETS = 8;
   //! With the table full, a new sender may replace a remote silent for that long.
@@ -182,12 +184,18 @@ private:
 
     PeerId peer;
     MsgBuffer buf;
+    //! Targets before that one have got the datagram already, see enqueue().
+    size_t first_target {0};
   };
   std::deque<TxItem> tx_q;
   //! Destinations of the datagram at the head of tx_q and the next one to use.
   using TargetList = utils::InlineVector<asio::ip::udp::endpoint, INLINE_TARGETS>;
   TargetList tx_targets;
   size_t tx_target_idx;
+  //! tx_targets and tx_bufs are those of the head of tx_q.
+  bool tx_head_ready;
+  //! Targets of a datagram sent without the queue.
+  TargetList tx_now_targets;
   //! Messages from the head of tx_q that make the datagram being sent.
   size_t tx_batch_count;
   std::vector<asio::const_buffer> tx_bufs;

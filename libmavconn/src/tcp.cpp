@@ -18,7 +18,10 @@
 #if defined(__linux__)
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#endif
+#if defined(__unix__) || defined(__APPLE__)
 #include <sys/socket.h>
+#include <sys/uio.h>
 #endif
 
 #include <algorithm>
@@ -926,6 +929,61 @@ void MAVConnTCPClient::enqueue(const char * who, Args && ... args)
   {
     std::lock_guard<std::mutex> lock(mutex);
 
+#if defined(__unix__) || defined(__APPLE__)
+    // Fast path: nothing is waiting and there is no TLS layer, so the message
+    // is written to the socket right here, in the caller's thread, with one
+    // system call. No queue node, no handler, no wakeup of the io thread.
+    // What the socket does not take at once goes through the queue.
+    if (!tx_in_progress && !options.tls && stream && tx_q.empty() && tx_control_q.empty()) {
+      MsgBuffer buf(std::forward<Args>(args)...);
+      std::array<uint8_t, 14> header;
+      size_t header_len = 0;
+
+      if (options.websocket) {
+        // one binary frame per message; client frames are masked
+        uint8_t mask[4];
+        if (!accepted) {
+          ws::make_mask(mask);
+        }
+        header_len = ws::encode_header(
+          header.data(), ws::Opcode::binary, buf.nbytes(), accepted ? nullptr : mask);
+        if (!accepted) {
+          ws::apply_mask(buf.dpos(), buf.nbytes(), mask);
+        }
+      }
+
+      iovec iov[2] = {
+        {header.data(), header_len},
+        {buf.dpos(), static_cast<size_t>(buf.nbytes())}};
+      msghdr msg {};
+      msg.msg_iov = iov;
+      msg.msg_iovlen = 2;
+
+      const size_t total = header_len + buf.nbytes();
+      const ssize_t n = ::sendmsg(
+        stream->socket().native_handle(), &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
+      iostat_tx_add(buf.nbytes());
+      if (n == static_cast<ssize_t>(total)) {
+        return;
+      }
+
+      // The socket buffer is full, or there is an error, which the write of
+      // the rest will meet again and report. The rest is sent as it is,
+      // before anything else.
+      const size_t done = n > 0 ? static_cast<size_t>(n) : 0;
+      std::vector<uint8_t> rest;
+      rest.reserve(total - done);
+      if (done < header_len) {
+        rest.insert(rest.end(), header.begin() + done, header.begin() + header_len);
+      }
+      const size_t skip = done > header_len ? done - header_len : 0;
+      rest.insert(rest.end(), buf.dpos() + skip, buf.dpos() + buf.nbytes());
+
+      tx_control_q.push_back(std::move(rest));
+      tx_in_progress = true;
+      start_chain = true;
+    } else   // NOLINT(readability/braces)
+#endif
     if (tx_q.size() >= MAX_TXQ_SIZE) {
       if (!accepted) {
         throw std::length_error(std::string("MAVConnTCPClient::") + who + ": TX queue overflow");
