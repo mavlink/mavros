@@ -31,6 +31,7 @@
 #include <vector>
 
 #include <asio.hpp>
+#include <mavconn/inline_vector.hpp>
 #include <mavconn/interface.hpp>
 #include <mavconn/io_context_runner.hpp>
 #include <mavconn/msgbuffer.hpp>
@@ -71,6 +72,15 @@ struct TCPOptions
   std::string tls_ca {};
   //! Client: verify the server certificate and host name.
   bool tls_verify {true};
+
+  //! Server: connections above that number are closed right after accept.
+  size_t max_peers {DEFAULT_MAX_PEERS};
+
+  /**
+   * Default limit of clients of a server. There has to be one: each client
+   * costs a socket and buffers, and gets a copy of every broadcast.
+   */
+  static constexpr size_t DEFAULT_MAX_PEERS = 64;
 };
 
 /**
@@ -233,8 +243,8 @@ class MAVConnTCPServer : public MAVConnInterface,
 public:
   static constexpr auto DEFAULT_BIND_HOST = "localhost";
   static constexpr auto DEFAULT_BIND_PORT = 5760;
-  //! Connections above that number are closed right after accept.
-  static constexpr size_t MAX_CLIENTS = 64;
+  //! Clients sent to without a heap allocation.
+  static constexpr size_t INLINE_CLIENTS = 8;
 
   /**
    * @param[id] server_addr    bind host
@@ -297,7 +307,8 @@ private:
 
   void do_accept();
   void teardown();
-  std::vector<std::shared_ptr<MAVConnTCPClient>> get_clients();
+  using ClientList = utils::InlineVector<std::shared_ptr<MAVConnTCPClient>, INLINE_CLIENTS>;
+  ClientList get_clients();
   PeerId next_peer_id_locked();
 
   // client slots

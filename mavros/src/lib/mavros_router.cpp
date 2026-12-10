@@ -18,7 +18,7 @@
 #include <set>
 #include <utility>
 
-#include "mavros/inline_vector.hpp"
+#include "mavconn/inline_vector.hpp"
 #include "mavros/mavros_router.hpp"
 #include "rcpputils/asserts.hpp"
 
@@ -34,7 +34,7 @@ namespace
 // limit), and typically there are only a few, so an inline buffer avoids a heap
 // allocation per routed message.
 constexpr size_t kMaxRoutingTargets = 32;
-using TargetList = mavros::utils::InlineVector<
+using TargetList = mavconn::utils::InlineVector<
   mavros::router::RouteTarget, kMaxRoutingTargets>;
 }   // namespace
 

@@ -1021,12 +1021,11 @@ void MAVConnTCPServer::close()
   }
 }
 
-std::vector<std::shared_ptr<MAVConnTCPClient>> MAVConnTCPServer::get_clients()
+MAVConnTCPServer::ClientList MAVConnTCPServer::get_clients()
 {
   std::lock_guard<std::mutex> lock(mutex);
-  std::vector<std::shared_ptr<MAVConnTCPClient>> clients;
+  ClientList clients;
 
-  clients.reserve(client_list.size());
   for (const auto & client : client_list) {
     clients.push_back(client.link);
   }
@@ -1194,7 +1193,7 @@ void MAVConnTCPServer::do_accept()
       {
         std::lock_guard<std::mutex> lock(sthis->mutex);
 
-        if (sthis->client_list.size() >= MAX_CLIENTS) {
+        if (sthis->client_list.size() >= sthis->options.max_peers) {
           CONSOLE_BRIDGE_logWarn(
             PFXd "Too many clients (%zu), connection refused",
             sthis->conn_id, sthis->client_list.size());

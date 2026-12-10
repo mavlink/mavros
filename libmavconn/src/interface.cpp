@@ -475,11 +475,48 @@ static void url_parse_query(
 }
 
 /**
+ * Take ?max_peers=N out of the arguments.
+ */
+static size_t url_parse_max_peers(QueryArgs & args, size_t def_value)
+{
+  auto it = args.find("max_peers");
+  if (it == args.end()) {
+    return def_value;
+  }
+
+  const std::string value = it->second;
+  args.erase(it);
+
+  size_t pos = 0;
+  int parsed = 0;
+  const std::string err = "invalid max_peers value: '" + value + "'";
+  try {
+    parsed = std::stoi(value, &pos);
+  } catch (const std::exception &) {
+    throw DeviceError("url", err.c_str());
+  }
+
+  // peer ids are 16 bit
+  if (pos != value.size() || parsed < 1 || parsed > std::numeric_limits<PeerId>::max() - 1) {
+    throw DeviceError("url", err.c_str());
+  }
+
+  return static_cast<size_t>(parsed);
+}
+
+static void url_warn_unknown(const QueryArgs & args)
+{
+  for (const auto & kv : args) {
+    CONSOLE_BRIDGE_logWarn(PFX "URL: unknown query argument: %s", kv.first.c_str());
+  }
+}
+
+/**
  * What runs over the TCP connection, from the URL scheme and query:
  * ws / wss schemes, ?cert=&key=&ca=&verify=
  */
 static TCPOptions url_parse_tcp_options(
-  bool websocket, bool tls, const std::string & path, QueryArgs & args)
+  bool websocket, bool tls, bool server, const std::string & path, QueryArgs & args)
 {
   TCPOptions options;
   options.websocket = websocket;
@@ -512,9 +549,11 @@ static TCPOptions url_parse_tcp_options(
     }
   }
 
-  for (const auto & kv : args) {
-    CONSOLE_BRIDGE_logWarn(PFX "URL: unknown query argument: %s", kv.first.c_str());
+  if (server) {
+    options.max_peers = url_parse_max_peers(args, TCPOptions::DEFAULT_MAX_PEERS);
   }
+
+  url_warn_unknown(args);
 
   return options;
 }
@@ -545,6 +584,7 @@ static MAVConnInterface::Ptr url_parse_udp(
   std::string bind_pair, remote_pair;
   std::string bind_host, remote_host;
   int bind_port, remote_port;
+  QueryArgs args;
 
   auto sep_it = std::find(hosts.begin(), hosts.end(), '@');
   if (sep_it == hosts.end()) {
@@ -560,7 +600,9 @@ static MAVConnInterface::Ptr url_parse_udp(
   url_parse_host(
     remote_pair, remote_host, remote_port, MAVConnUDP::DEFAULT_REMOTE_HOST,
     MAVConnUDP::DEFAULT_REMOTE_PORT);
-  url_parse_query(query, system_id, component_id);
+  url_parse_query(query, system_id, component_id, &args);
+  const auto max_peers = url_parse_max_peers(args, MAVConnUDP::DEFAULT_MAX_PEERS);
+  url_warn_unknown(args);
 
   if (is_udpb) {
     remote_host =
@@ -571,7 +613,7 @@ static MAVConnInterface::Ptr url_parse_udp(
   return std::make_shared<MAVConnUDP>(
     system_id, component_id,
     bind_host, bind_port,
-    remote_host, remote_port, shared_io);
+    remote_host, remote_port, shared_io, max_peers);
 }
 
 static MAVConnInterface::Ptr url_parse_tcp_client(
@@ -587,7 +629,7 @@ static MAVConnInterface::Ptr url_parse_tcp_client(
   // wss://example.org:5760/mavlink?ca=/etc/mavros/ca.pem
   url_parse_host(host, server_host, server_port, "localhost", 5760);
   url_parse_query(query, system_id, component_id, &args);
-  const auto options = url_parse_tcp_options(websocket, tls, path, args);
+  const auto options = url_parse_tcp_options(websocket, tls, false, path, args);
 
   return std::make_shared<MAVConnTCPClient>(
     system_id, component_id,
@@ -607,7 +649,7 @@ static MAVConnInterface::Ptr url_parse_tcp_server(
   // wss-l://0.0.0.0:5760/?cert=/etc/mavros/cert.pem&key=/etc/mavros/key.pem
   url_parse_host(host, bind_host, bind_port, "0.0.0.0", 5760);
   url_parse_query(query, system_id, component_id, &args);
-  const auto options = url_parse_tcp_options(websocket, tls, "", args);
+  const auto options = url_parse_tcp_options(websocket, tls, true, "", args);
 
   return std::make_shared<MAVConnTCPServer>(
     system_id, component_id,

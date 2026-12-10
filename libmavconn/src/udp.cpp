@@ -75,12 +75,14 @@ static bool resolve_address_udp(
 MAVConnUDP::MAVConnUDP(
   uint8_t system_id, uint8_t component_id,
   std::string bind_host, uint16_t bind_port,
-  std::string remote_host, uint16_t remote_port, asio::io_context * shared_io)
+  std::string remote_host, uint16_t remote_port, asio::io_context * shared_io,
+  size_t max_peers_)
 : MAVConnInterface(system_id, component_id),
   io_runner(shared_io),
   io_context(io_runner.io()),
   permanent_broadcast(false),
   broadcast_discovery(false),
+  max_peers(max_peers_),
   socket(io_context),
   last_peer_id(PEER_ANY),
   gone_rx_success_count(0),
@@ -364,7 +366,7 @@ PeerId MAVConnUDP::next_peer_id_locked()
   }
 }
 
-void MAVConnUDP::build_targets_locked(PeerId peer, std::vector<udp::endpoint> & targets)
+void MAVConnUDP::build_targets_locked(PeerId peer, TargetList & targets)
 {
   targets.clear();
 
@@ -407,7 +409,7 @@ std::shared_ptr<MAVConnUDP::Remote> MAVConnUDP::add_remote(
     remotes.begin(), remotes.end(),
       [](const std::shared_ptr<Remote> & remote) {return !remote->fixed;});
 
-    if (static_cast<size_t>(learned) >= MAX_REMOTES) {
+    if (static_cast<size_t>(learned) >= max_peers) {
     // Make room only at the expense of a remote that went quiet, so that a
     // flood of new senders cannot push out the peers that keep talking.
       auto oldest = remotes.end();
@@ -427,7 +429,7 @@ std::shared_ptr<MAVConnUDP::Remote> MAVConnUDP::add_remote(
       PFXd "Remote address %s replaced by %s", conn_id,
       to_string_ss((*oldest)->ep).c_str(), to_string_ss(ep).c_str());
       evicted = (*oldest)->id;
-    retire_remote_locked(**oldest);
+      retire_remote_locked(**oldest);
       remotes.erase(oldest);
     } else {
       CONSOLE_BRIDGE_logInform(PFXd "Remote address: %s", conn_id, to_string_ss(ep).c_str());
@@ -666,7 +668,7 @@ void MAVConnUDP::do_sendto()
 std::vector<std::string> MAVConnUDP::get_remote_endpoints()
 {
   std::lock_guard<std::mutex> lock(mutex);
-  std::vector<udp::endpoint> targets;
+  TargetList targets;
   std::vector<std::string> ret;
 
   build_targets_locked(PEER_ANY, targets);

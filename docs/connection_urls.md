@@ -85,9 +85,19 @@ UDP remotes
     signed one, if signing is set up). It is added next to the peers already
     known, it does not replace them. Datagrams that are not MAVLink never make
     their sender a destination.
-  - Up to 16 senders are learned. The Router drops a learned peer that stays
-    silent; it becomes a peer again with its next packet.
+  - Up to 16 senders are learned; `?max_peers=N` changes that. The remote from
+    the URL does not count. The Router drops a learned peer that stays silent;
+    it becomes a peer again with its next packet.
   - `udp-b` broadcasts while no peer is known, `udp-pb` only ever broadcasts.
+
+There is a limit because a peer is cheap to create from outside (one valid
+datagram from a new address), and each one adds state and one more copy of
+every broadcast:
+
+```
+udp://0.0.0.0:14550@/?max_peers=64
+tcp-l://0.0.0.0:5760/?max_peers=4
+```
 
 Binding to `0.0.0.0` accepts senders from any network the host is attached to.
 Bind to a specific address when that network is not trusted: anyone who can
@@ -102,7 +112,8 @@ TCP and WebSocket
     after 1 second, then 2, 4 and so on up to 30. Messages sent meanwhile are
     dropped. MAVROS starts without waiting for the connection; the endpoint
     diagnostics show `not connected` until it is up.
-  - A server (`tcp-l`, `ws-l`, `wss-l`) accepts up to 64 clients.
+  - A server (`tcp-l`, `ws-l`, `wss-l`) accepts up to 64 clients;
+    `?max_peers=N` changes that.
   - WebSocket links carry the MAVLink byte stream in binary frames
     (RFC 6455, no extensions). A frame does not have to hold exactly one
     MAVLink message. The client offers the `mavlink` subprotocol; the server

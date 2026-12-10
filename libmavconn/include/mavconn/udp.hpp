@@ -30,6 +30,7 @@
 #include <vector>
 
 #include <asio.hpp>
+#include <mavconn/inline_vector.hpp>
 #include <mavconn/interface.hpp>
 #include <mavconn/io_context_runner.hpp>
 #include <mavconn/msgbuffer.hpp>
@@ -47,7 +48,7 @@ namespace mavconn
  * - a sender becomes a peer once it delivers a valid MAVLink frame in a
  *   single datagram (a signed one, if signing is set up). It is added next to
  *   the peers already known, it does not replace them;
- * - at most MAX_REMOTES senders are kept, further ones are ignored unless one
+ * - at most max_peers senders are kept, further ones are ignored unless one
  *   of the kept went silent. The link does not time peers out by itself, the
  *   user (router) does with drop_peer();
  * - a message for PEER_ANY goes to every peer. In broadcast mode it goes to
@@ -68,8 +69,16 @@ public:
   static constexpr auto BROADCAST_REMOTE_HOST = "***i want broadcast***";
   static constexpr auto PERMANENT_BROADCAST_REMOTE_HOST = "***permanent broadcast***";
 
-  //! Maximum number of remotes learned from incoming traffic.
-  static constexpr size_t MAX_REMOTES = 16;
+  /**
+   * Default limit of remotes learned from incoming traffic.
+   *
+   * There has to be a limit: every datagram with a valid frame from a new
+   * address, which is trivial to forge, would otherwise add state and one
+   * more destination for each outgoing message.
+   */
+  static constexpr size_t DEFAULT_MAX_PEERS = 16;
+  //! Destinations of one message kept without a heap allocation.
+  static constexpr size_t INLINE_TARGETS = 8;
   //! With the table full, a new sender may replace a remote silent for that long.
   static constexpr std::chrono::seconds REMOTE_EVICT_MIN_IDLE {5};
 
@@ -80,13 +89,16 @@ public:
    * @param[id] remote_port  remote port (optional)
    * @param[id] shared_io    optional external io_context. If provided, caller owns
    *                         its execution/threading lifecycle.
+   * @param[in] max_peers    limit of remotes learned from incoming traffic,
+   *                         the remote given here does not count
    */
   MAVConnUDP(
     uint8_t system_id = 1, uint8_t component_id = MAV_COMP_ID_UDP_BRIDGE,
     std::string bind_host = DEFAULT_BIND_HOST, uint16_t bind_port = DEFAULT_BIND_PORT,
     std::string remote_host = DEFAULT_REMOTE_HOST,
     uint16_t remote_port = DEFAULT_REMOTE_PORT,
-    asio::io_context * shared_io = nullptr);
+    asio::io_context * shared_io = nullptr,
+    size_t max_peers = DEFAULT_MAX_PEERS);
 
   virtual ~MAVConnUDP();
 
@@ -132,6 +144,7 @@ private:
   asio::io_context & io_context;
   bool permanent_broadcast;
   bool broadcast_discovery;
+  const size_t max_peers;
 
   asio::ip::udp::socket socket;
   asio::ip::udp::endpoint recv_ep;      //!< sender of the datagram in rx_buf
@@ -160,7 +173,8 @@ private:
   };
   std::deque<TxItem> tx_q;
   //! Destinations of the datagram at the head of tx_q and the next one to use.
-  std::vector<asio::ip::udp::endpoint> tx_targets;
+  using TargetList = utils::InlineVector<asio::ip::udp::endpoint, INLINE_TARGETS>;
+  TargetList tx_targets;
   size_t tx_target_idx;
   size_t tx_error_count;
   //! A UDP read returns one whole datagram and drops what does not fit.
@@ -179,7 +193,7 @@ private:
     const asio::ip::udp::endpoint & ep, steady_clock::time_point now);
   PeerId next_peer_id_locked();
   void retire_remote_locked(const Remote & remote);
-  void build_targets_locked(PeerId peer, std::vector<asio::ip::udp::endpoint> & targets);
+  void build_targets_locked(PeerId peer, TargetList & targets);
   void update_has_targets_locked();
 
   /**

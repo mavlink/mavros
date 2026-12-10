@@ -529,7 +529,7 @@ TEST(UDP_REMOTES, remote_table_is_bounded)
   auto server = std::make_shared<MAVConnUDP>(42, 200, "0.0.0.0", 45056);
   server->connect([&](const mavlink_message_t *, const Framing) {server_rx++;});
 
-  const int limit = MAVConnUDP::MAX_REMOTES;
+  const int limit = MAVConnUDP::DEFAULT_MAX_PEERS;
   std::vector<std::unique_ptr<RawUDP>> senders;
   for (int i = 0; i < limit + 4; i++) {
     senders.push_back(std::make_unique<RawUDP>());
@@ -790,6 +790,82 @@ TEST_F(TCP, client_reconnect)
     client2->close();
   }
   echo_server->close();
+}
+
+// The limit of learned peers comes from the URL, the fixed remote is not counted.
+TEST(UDP_REMOTES, max_peers_from_url)
+{
+  std::atomic<int> server_rx {0};
+
+  auto server = MAVConnInterface::open_url_no_connect(
+    "udp://127.0.0.1:45062@127.0.0.1:45063/?max_peers=2&ids=1,240");
+  server->connect([&](const mavlink_message_t *, const Framing) {server_rx++;});
+  EXPECT_EQ(server->get_system_id(), 1);
+  EXPECT_EQ(server->get_component_id(), 240);
+
+  std::vector<std::unique_ptr<RawUDP>> senders;
+  for (int i = 0; i < 4; i++) {
+    senders.push_back(std::make_unique<RawUDP>());
+    senders.back()->send_to(45062, heartbeat_frame(100 + i));
+    ASSERT_TRUE(wait_until([&]() {return server_rx >= std::min(i + 1, 2);}));
+  }
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_EQ(server_rx, 2);
+  // two learned and the one from the URL
+  EXPECT_EQ(server->get_peers().size(), 3u);
+
+  // more destinations than fit inline: a larger limit still reaches everyone
+  auto wide = MAVConnInterface::open_url_no_connect("udp://127.0.0.1:45064@/?max_peers=40");
+  wide->connect(MAVConnInterface::ReceivedCb());
+  std::vector<std::unique_ptr<RawUDP>> many;
+  for (int i = 0; i < 40; i++) {
+    many.push_back(std::make_unique<RawUDP>());
+    many.back()->send_to(45064, heartbeat_frame(100 + i));
+  }
+  ASSERT_TRUE(wait_until([&]() {return wide->get_peers().size() == 40u;}));
+  send_heartbeat(wide.get());
+  for (auto & sender : many) {
+    EXPECT_TRUE(wait_until([&]() {return sender->received() >= 1;}));
+  }
+
+  MAVConnInterface::Ptr bad;
+  EXPECT_THROW(bad = MAVConnInterface::open_url_no_connect("udp://127.0.0.1:45065@/?max_peers=0"),
+    DeviceError);
+  EXPECT_THROW(bad = MAVConnInterface::open_url_no_connect("udp://127.0.0.1:45065@/?max_peers=x"),
+    DeviceError);
+  EXPECT_THROW(
+    bad = MAVConnInterface::open_url_no_connect("udp://127.0.0.1:45065@/?max_peers=70000"),
+    DeviceError);
+
+  server->close();
+  wide->close();
+}
+
+TEST(UTILS, inline_vector)
+{
+  utils::InlineVector<int, 4> v;
+  EXPECT_TRUE(v.empty());
+
+  for (int round = 0; round < 2; round++) {
+    // within the inline storage, then spilled to the heap
+    for (int n : {3, 10}) {
+      for (int i = 0; i < n; i++) {
+        v.push_back(i * 2);
+      }
+      ASSERT_EQ(v.size(), static_cast<size_t>(n));
+      int expect = 0;
+      for (int value : v) {
+        EXPECT_EQ(value, expect);
+        expect += 2;
+      }
+      EXPECT_EQ(v[n - 1], (n - 1) * 2);
+
+      v.clear();
+      EXPECT_TRUE(v.empty());
+      EXPECT_EQ(v.begin(), v.end());
+    }
+  }
 }
 
 // UDP remotes are peers too: fixed from the URL, or learned and droppable.
@@ -1164,6 +1240,39 @@ private:
   asio::io_context io;
   asio::ip::tcp::socket socket;
 };
+
+// The limit of clients comes from the URL.
+TEST_F(TCP, max_peers_from_url)
+{
+  auto server = MAVConnInterface::open_url_no_connect("tcp-l://127.0.0.1:57610/?max_peers=1");
+  server->connect(MAVConnInterface::ReceivedCb());
+
+  auto first = std::make_shared<MAVConnTCPClient>(44, 200, "127.0.0.1", 57610);
+  first->connect(MAVConnInterface::ReceivedCb());
+  ASSERT_TRUE(wait_until([&]() {return server->get_peers().size() == 1u;}));
+
+  // accepted by the system, then hung up on
+  RawTCP second(57610);
+  second.read_until("never");
+  EXPECT_TRUE(second.eof);
+  EXPECT_EQ(server->get_peers().size(), 1u);
+  EXPECT_TRUE(first->is_connected());
+
+  // a place is free again when the first one leaves
+  first->close();
+  ASSERT_TRUE(wait_until([&]() {return server->get_peers().empty();}));
+  auto third = std::make_shared<MAVConnTCPClient>(45, 200, "127.0.0.1", 57610);
+  third->connect(MAVConnInterface::ReceivedCb());
+  EXPECT_TRUE(wait_until([&]() {return server->get_peers().size() == 1u;}));
+
+  MAVConnInterface::Ptr bad;
+  EXPECT_THROW(
+    bad = MAVConnInterface::open_url_no_connect("tcp-l://127.0.0.1:57611/?max_peers=-1"),
+    DeviceError);
+
+  third->close();
+  server->close();
+}
 
 TEST(WS, link_echo)
 {
