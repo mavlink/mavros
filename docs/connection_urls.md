@@ -16,7 +16,11 @@ Supported schemas
   - UDP broadcast until GCS discovery: `udp-b://[bind_host][:port]@[:port][/?ids=sysid,compid]`
   - UDP broadcast (permanent): `udp-pb://[bind_host][:port]@[:port][/?ids=sysid,compid]`
   - TCP client: `tcp://[server_host][:port][/?ids=sysid,compid]`
-  - TCP server: `tcp-l://[bind_port][:port][/?ids=sysid,compid]`
+  - TCP server: `tcp-l://[bind_host][:port][/?ids=sysid,compid]`
+  - WebSocket client: `ws://[server_host][:port][/path][?ids=sysid,compid]`
+  - WebSocket server: `ws-l://[bind_host][:port][/?ids=sysid,compid]`
+  - WebSocket over TLS client: `wss://[server_host][:port][/path][?ca=file&cert=file&key=file&verify=peer|none&ids=sysid,compid]`
+  - WebSocket over TLS server: `wss-l://[bind_host][:port]/?cert=file&key=file[&ca=file&ids=sysid,compid]`
 
 
 Examples
@@ -41,18 +45,92 @@ udp://127.0.0.1:14555@
 udp-b://0.0.0.0:14555@:14550
 ```
 
-A UDP link serves several remotes at once, and sends every outgoing message to
-all of them:
+**WebSocket client** - same as the TCP client, MAVLink in WebSocket frames:
 
-  - the remote given in the URL is always a destination;
-  - a sender is added once it delivers a valid MAVLink frame (a correctly signed
-    one, if signing is set up). It does not replace the remotes already known;
-  - up to 16 senders are learned, a learned one that stays silent for 30 seconds
-    is forgotten (the most recently heard one is kept);
-  - `udp-b` broadcasts while no remote is known, `udp-pb` only ever broadcasts.
+```
+ws://192.168.60.192:5760/
+```
+
+**WebSocket server with TLS** - certificate and key are files on the host:
+
+```
+wss-l://0.0.0.0:5770/?cert=/etc/mavros/fullchain.pem&key=/etc/mavros/privkey.pem
+```
+
+
+Peers
+-----
+
+A link talks to one or more *peers*:
+
+| Link | Peers |
+|------|-------|
+| Serial | one, the port. A radio modem behind it may carry many systems |
+| TCP / WebSocket client | one, the server |
+| TCP / WebSocket server | one per connected client |
+| UDP | one per remote address |
+
+The Router remembers which peer each MAVLink system and component was heard
+from. A message addressed to a system goes only to the peer that has it; a
+broadcast goes to all peers. Peers of one endpoint do not get each other's
+messages. What was heard from a peer is forgotten when the peer goes away or
+stays silent, see the Router's `stale_remote_period` parameter.
+
+
+UDP remotes
+-----------
+
+  - The remote given in the URL is a peer from the start, and stays one.
+  - A sender becomes a peer once it delivers a valid MAVLink frame (a correctly
+    signed one, if signing is set up). It is added next to the peers already
+    known, it does not replace them. Datagrams that are not MAVLink never make
+    their sender a destination.
+  - Up to 16 senders are learned. The Router drops a learned peer that stays
+    silent; it becomes a peer again with its next packet.
+  - `udp-b` broadcasts while no peer is known, `udp-pb` only ever broadcasts.
 
 Binding to `0.0.0.0` accepts senders from any network the host is attached to.
-Bind to a specific address, and use signing, when that network is not trusted.
+Bind to a specific address when that network is not trusted: anyone who can
+send a valid frame to the port becomes a peer.
+
+
+TCP and WebSocket
+-----------------
+
+  - A client (`tcp`, `ws`, `wss`) connects in background and keeps the link up:
+    when the server is not there yet, or the connection drops, it tries again
+    after 1 second, then 2, 4 and so on up to 30. Messages sent meanwhile are
+    dropped. MAVROS starts without waiting for the connection; the endpoint
+    diagnostics show `not connected` until it is up.
+  - A server (`tcp-l`, `ws-l`, `wss-l`) accepts up to 64 clients.
+  - WebSocket links carry the MAVLink byte stream in binary frames
+    (RFC 6455, no extensions). A frame does not have to hold exactly one
+    MAVLink message. The client offers the `mavlink` subprotocol; the server
+    confirms it when offered and also accepts clients that do not offer it.
+  - A `ws-l` port speaks WebSocket only, a `tcp-l` port raw MAVLink only.
+
+
+TLS arguments
+-------------
+
+`wss` and `wss-l` take file names in the URL query. Only paths go into the URL,
+never the certificate or key itself: the URL shows up in parameters and logs.
+
+| Argument | `wss-l` (server) | `wss` (client) |
+|----------|------------------|----------------|
+| `cert`   | certificate chain, PEM. Required | client certificate, if the server asks for one |
+| `key`    | private key for `cert`, PEM. Required | private key for `cert` |
+| `ca`     | if set, clients must present a certificate signed by this CA | CA to verify the server with. Default: the system trust store |
+| `verify` | - | `peer` (default) verifies the server certificate and host name. `none` turns that off and logs a warning |
+
+```
+wss://gcs.example.org:5770/mavlink?ca=/etc/mavros/ca.pem
+wss://192.168.1.10:5770/?verify=none
+```
+
+TLS needs libmavconn built with OpenSSL. Without it a `wss` URL is rejected
+with an error when the link is opened. Certificate files are read once, when
+the link is opened.
 
 **TCP client** - MAVROS dials out to the autopilot (the autopilot is the server):
 

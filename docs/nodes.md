@@ -83,6 +83,10 @@ restart.
 - `rt_sched_fifo_priority` (int, default `0`, read-only) - `SCHED_FIFO` priority
   (1..99) for the router io thread (`router-io`). `0` keeps the default
   scheduler. See [Real-time scheduling](#real-time-scheduling).
+- `stale_remote_period` (double, default `60.0`, read-only) - period in seconds
+  of the sweep that forgets remote systems. A system that stays silent for one
+  to two periods is no longer a routing target. A UDP sender with no system
+  left is dropped two periods after that.
 
 #### Services
 
@@ -99,6 +103,9 @@ restart.
 
 The Router exposes a `MAVROS Router` diagnostic task with the routed/sent/dropped
 message counters.
+Each endpoint has a task of its own with the link counters, the remote systems
+heard there and its peers. A client link that is not connected reports
+`not connected`.
 
 #### Message routing
 
@@ -111,6 +118,12 @@ The Router forwards MAVLink between endpoints with these rules:
 5. GCS targeted → FCU/UAS with matching address.
 6. UAS broadcast → FCU, GCS.
 7. UAS targeted → FCU/GCS.
+
+An endpoint can have several peers behind it: the clients of a TCP or WebSocket
+server, the remotes of a UDP socket. A targeted message goes only to the peer
+the target was heard from, a broadcast to all of them. Messages are never sent
+back to the endpoint they came from, so peers of one endpoint do not hear each
+other. See [Connection URLs](connection_urls.md#peers).
 
 ### mavros::uas::UAS
 
