@@ -182,8 +182,18 @@ public:
   {
     std::lock_guard<std::mutex> lock(mutex);
 
+    using STS = mavlink::common::MAV_SYS_STATUS_SENSOR;
+    using STSE = mavlink::common::MAV_SYS_STATUS_SENSOR_EXTENDED;
+
+    // The extended bit-fields are valid only when the FCU marks them as used.
+    const bool has_extended =
+      last_st.onboard_control_sensors_present & enum_value(STS::EXTENSION_USED);
+    const uint32_t enabled_ext =
+      has_extended ? last_st.onboard_control_sensors_enabled_extended : 0;
+    const uint32_t health_ext = has_extended ? last_st.onboard_control_sensors_health_extended : 0;
+
     if ((last_st.onboard_control_sensors_health & last_st.onboard_control_sensors_enabled) !=
-      last_st.onboard_control_sensors_enabled)
+      last_st.onboard_control_sensors_enabled || (health_ext & enabled_ext) != enabled_ext)
     {
       stat.summary(DiagnosticStatus::ERROR, "Sensor health");
     } else {
@@ -193,8 +203,6 @@ public:
     stat.addf("Sensor present", "0x%08X", last_st.onboard_control_sensors_present);
     stat.addf("Sensor enabled", "0x%08X", last_st.onboard_control_sensors_enabled);
     stat.addf("Sensor health", "0x%08X", last_st.onboard_control_sensors_health);
-
-    using STS = mavlink::common::MAV_SYS_STATUS_SENSOR;
 
     auto check_flag = [&](const std::string & name, STS flag) {
         if (last_st.onboard_control_sensors_enabled & enum_value(flag)) {
@@ -212,6 +220,10 @@ public:
     // enum.pop() # -> remove ENUM_END
     //
     // for k, e in enum:
+    //     # not a sensor: only tells that the extended status bit-field is in use
+    //     if e.name == 'MAV_SYS_STATUS_EXTENSION_USED':
+    //         continue
+    //
     //     desc = (e.description.split(' ', 1)[1]
     //         if e.description.startswith('0x')
     //         else e.description)
@@ -258,6 +270,44 @@ public:
     check_flag("Avoidance/collision prevention", STS::OBSTACLE_AVOIDANCE);
     check_flag("propulsion (actuator, esc, motor or propellor)", STS::PROPULSION);
     // [[[end]]] (sum: f78nmcXfSt)
+
+    if (has_extended) {
+      stat.addf(
+        "Sensor present extended", "0x%08X", last_st.onboard_control_sensors_present_extended);
+      stat.addf("Sensor enabled extended", "0x%08X", enabled_ext);
+      stat.addf("Sensor health extended", "0x%08X", health_ext);
+
+      auto check_flag_ext = [&](const std::string & name, STSE flag) {
+          if (enabled_ext & enum_value(flag)) {
+            stat.add(name, (health_ext & enum_value(flag)) ? "Ok" : "Fail");
+          }
+        };
+
+      // [[[cog:
+      // ename = 'MAV_SYS_STATUS_SENSOR_EXTENDED'
+      //
+      // enum = sorted(common.enums[ename].items())
+      // enum.pop() # -> remove ENUM_END
+      //
+      // for k, e in enum:
+      //     desc = (e.description.split(' ', 1)[1]
+      //         if e.description.startswith('0x')
+      //         else e.description)
+      //     sts = e.name
+      //
+      //     for pfx in ('MAV_SYS_STATUS_SENSOR_', 'MAV_SYS_STATUS_'):
+      //         if sts.startswith(pfx):
+      //             sts = sts[len(pfx):]
+      //             break
+      //     if sts[0].isdigit():
+      //         sts = 'EXTENDED_' + sts
+      //
+      //     cog.outl(f"""check_flag_ext("{desc.strip()}", STSE::{sts});""")
+      // ]]]
+      check_flag_ext("Recovery system (parachute, balloon, retracts etc)", STSE::RECOVERY_SYSTEM);
+      check_flag_ext("Leak detection", STSE::LEAK);
+      // [[[end]]] (sum: IyWambwi2W)
+    }
 
     stat.addf("CPU Load (%)", "%.1f", last_st.load / 10.0);
     stat.addf("Drop rate (%)", "%.1f", last_st.drop_rate_comm / 10.0);
@@ -1047,6 +1097,9 @@ private:
     sys_status.sensors_present = stat.onboard_control_sensors_present;
     sys_status.sensors_enabled = stat.onboard_control_sensors_enabled;
     sys_status.sensors_health = stat.onboard_control_sensors_health;
+    sys_status.sensors_present_extended = stat.onboard_control_sensors_present_extended;
+    sys_status.sensors_enabled_extended = stat.onboard_control_sensors_enabled_extended;
+    sys_status.sensors_health_extended = stat.onboard_control_sensors_health_extended;
 
     sys_status.load = stat.load;
     sys_status.voltage_battery = stat.voltage_battery;

@@ -41,6 +41,8 @@ using mavlink::common::LANDING_TARGET_TYPE;
 static auto logger = rclcpp::get_logger("uas.enum");
 
 // [[[cog:
+// import re
+//
 // import pymavlink.dialects.v20.common as common
 //
 // # NOTE(vooon): Foxy couldn't exclude that file from cpplint
@@ -54,12 +56,15 @@ static auto logger = rclcpp::get_logger("uas.enum");
 //     return enum
 //
 //
-// def split_by(delim, s):
-//     for c in delim:
-//         if c in s:
-//             return s.split(c, 1)[0].strip()
+// # First sentence of a description, without a trailing remark:
+// # "Open Drone ID. See https://..." -> "Open Drone ID",
+// # "A generic four-legged ground vehicle (e.g., a robot dog)."
+// #   -> "A generic four-legged ground vehicle".
+// # A dash or a dot inside a word does not end the phrase.
+// SHORTEN_RE = re.compile(r"\.(\s|$)|\s+\(|[,:;]\s|\s+(/|--?)\s+")
 //
-//     return s.strip()
+// def shorten(s):
+//     return SHORTEN_RE.split(s.strip(), maxsplit=1)[0].strip()
 //
 //
 // def make_whitespace(l, v):
@@ -93,13 +98,12 @@ static auto logger = rclcpp::get_logger("uas.enum");
 // }}""")
 //
 //
-// def enum_value_is_description_outl(ename, suffix=None,
-//     split_by_delim='-,/.', funcname='to_string'):
+// def enum_value_is_description_outl(ename, suffix=None, full=False, funcname='to_string'):
 //     enum = get_enum(ename)
 //
 //     array_outl(ename, enum, suffix)
 //     for k, e in enum:
-//         value = split_by(split_by_delim, e.description)
+//         value = e.description.strip() if full else shorten(e.description)
 //         sp = make_whitespace(30, value)
 //         if EMIT_DESCRIPTION and e.description:
 //             cog.outl(f"""/* {k:>2} */ "{value}",{sp}// {e.description}""")
@@ -176,7 +180,7 @@ std::string to_string(MAV_AUTOPILOT e)
 // ]]]
 
 //! MAV_TYPE values
-static const std::array<const std::string, 43> mav_type_strings{{
+static const std::array<const std::string, 49> mav_type_strings{{
 /*  0 */ "Generic micro air vehicle",
 /*  1 */ "Fixed wing aircraft",
 /*  2 */ "Quadrotor",
@@ -196,8 +200,8 @@ static const std::array<const std::string, 43> mav_type_strings{{
 /* 16 */ "Flapping wing",
 /* 17 */ "Kite",
 /* 18 */ "Onboard companion controller",
-/* 19 */ "Two",
-/* 20 */ "Quad",
+/* 19 */ "Two-rotor VTOL using control surfaces in vertical operation in addition",
+/* 20 */ "Quad-rotor VTOL using a V-shaped quad config in vertical operation",
 /* 21 */ "Tiltrotor VTOL",
 /* 22 */ "VTOL reserved 2",
 /* 23 */ "VTOL reserved 3",
@@ -211,7 +215,7 @@ static const std::array<const std::string, 43> mav_type_strings{{
 /* 31 */ "Charging station",
 /* 32 */ "FLARM collision avoidance system",
 /* 33 */ "Servo",
-/* 34 */ "Open Drone ID. See https:",
+/* 34 */ "Open Drone ID",
 /* 35 */ "Decarotor",
 /* 36 */ "Battery",
 /* 37 */ "Parachute",
@@ -220,6 +224,12 @@ static const std::array<const std::string, 43> mav_type_strings{{
 /* 40 */ "IMU",
 /* 41 */ "GPS",
 /* 42 */ "Winch",
+/* 43 */ "Generic multirotor that does not fit into a specific type or whose type is unknown",
+/* 44 */ "Illuminator",
+/* 45 */ "Orbiter spacecraft",
+/* 46 */ "A generic four-legged ground vehicle",
+/* 47 */ "VTOL hybrid of helicopter and autogyro",
+/* 48 */ "Gripper",
 }};
 
 
@@ -232,7 +242,7 @@ std::string to_string(MAV_TYPE e)
 
   return mav_type_strings[idx];
 }
-// [[[end]]] (sum: W8sfX7Bdu3)
+// [[[end]]] (sum: 8Wgeflx695)
 
 // [[[cog:
 // ename = 'MAV_TYPE'
@@ -240,7 +250,7 @@ std::string to_string(MAV_TYPE e)
 // ]]]
 
 //! MAV_TYPE values
-static const std::array<const std::string, 43> mav_type_names{{
+static const std::array<const std::string, 49> mav_type_names{{
 /*  0 */ "GENERIC",
 /*  1 */ "FIXED_WING",
 /*  2 */ "QUADROTOR",
@@ -284,6 +294,12 @@ static const std::array<const std::string, 43> mav_type_names{{
 /* 40 */ "IMU",
 /* 41 */ "GPS",
 /* 42 */ "WINCH",
+/* 43 */ "GENERIC_MULTIROTOR",
+/* 44 */ "ILLUMINATOR",
+/* 45 */ "SPACECRAFT_ORBITER",
+/* 46 */ "GROUND_QUADRUPED",
+/* 47 */ "VTOL_GYRODYNE",
+/* 48 */ "GRIPPER",
 }};
 
 std::string enum_to_name(MAV_TYPE e)
@@ -295,7 +311,7 @@ std::string enum_to_name(MAV_TYPE e)
 
   return mav_type_names[idx];
 }
-// [[[end]]] (sum: 38mGlfBGkS)
+// [[[end]]] (sum: rO9Z7qYHy6)
 
 // [[[cog:
 // ename = 'MAV_STATE'
@@ -494,7 +510,7 @@ std::string to_string(GPS_FIX_TYPE e)
 
 // [[[cog:
 // ename = 'MAV_MISSION_RESULT'
-// enum_value_is_description_outl(ename, split_by_delim='')
+// enum_value_is_description_outl(ename, full=True)
 // ]]]
 
 //! MAV_MISSION_RESULT values
@@ -696,6 +712,7 @@ static const std::unordered_map<typename std::underlying_type<MAV_COMPONENT>::ty
   {159, "QX1_GIMBAL"},
   {160, "FLARM"},
   {161, "PARACHUTE"},
+  {169, "WINCH"},
   {171, "GIMBAL2"},
   {172, "GIMBAL3"},
   {173, "GIMBAL4"},
@@ -724,9 +741,10 @@ static const std::unordered_map<typename std::underlying_type<MAV_COMPONENT>::ty
   {240, "UDP_BRIDGE"},
   {241, "UART_BRIDGE"},
   {242, "TUNNEL_NODE"},
+  {243, "ILLUMINATOR"},
   {250, "SYSTEM_CONTROL"},
 }};
-// [[[end]]] (sum: Oma6mJqHlK)
+// [[[end]]] (sum: LWfrLmqgCZ)
 
 std::string to_string(MAV_COMPONENT e)
 {
