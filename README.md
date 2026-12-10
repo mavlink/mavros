@@ -85,7 +85,7 @@ waypoint missions.
 | `mavros_extras` | Optional plugins (cameras, gimbals, terrain, …) |
 | `mavros_msgs` | ROS 2 message and service interfaces |
 | `libmavconn` | MAVLink transport library (usable outside ROS) |
-| `test_mavros` | Hand-tests and SITL manual for PX4/ArduPilot |
+| `test_mavros` | Tests against ArduPilot SITL (not released) |
 | `mavros_examples` | Beginner-friendly ROS 2 example scripts (task control, waypoint missions, offboard) |
 
 ## Documentation

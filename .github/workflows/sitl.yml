@@ -1,0 +1,54 @@
+---
+
+name: SITL
+
+# MAVROS against a simulated ArduPilot, see test_mavros/README.md.
+# Not part of the merge gate: it depends on a download and on simulator timing.
+
+on:
+  push:
+    branches: [ros2]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'LICENSE*'
+  pull_request:
+    branches: [ros2]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'LICENSE*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sitl-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apm_copter:
+    timeout-minutes: 60
+    env:
+      ROS_DISTRO: jazzy
+      ROS_REPO: main
+      CCACHE_DIR: /github/home/.ccache
+      AFTER_INSTALL_TARGET_DEPENDENCIES: ./mavros/scripts/install_geographiclib_datasets.sh
+      PIP_BREAK_SYSTEM_PACKAGES: "1"
+      # Turns the SITL tests on; passed into the build container explicitly.
+      MAVROS_TEST_SITL: "1"
+      DOCKER_RUN_OPTS: "-e MAVROS_TEST_SITL=1"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7  # nosemgrep
+        with:
+          submodules: recursive
+      - uses: actions/cache@v6  # nosemgrep
+        continue-on-error: true
+        with:
+          path: "${{ env.CCACHE_DIR }}"
+          key: "ccache-${{ runner.os }}-jazzy-main-${{ hashFiles('**/package.xml', '**/CMakeLists.txt') }}"
+          restore-keys: |
+            ccache-${{ runner.os }}-jazzy-main-
+      - uses: 'ros-industrial/industrial_ci@master'  # nosemgrep
