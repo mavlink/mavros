@@ -384,6 +384,25 @@ static void url_parse_host(
 
   std::string port;
 
+  // IPv6 literal: [addr] or [addr]:port, the brackets keep its colons apart
+  // from the one before the port
+  if (!host.empty() && host.front() == '[') {
+    const auto close = host.find(']');
+    if (close == std::string::npos || close == 1) {
+      throw DeviceError("url", "invalid IPv6 address, expected [addr]:port");
+    }
+
+    host_out = host.substr(1, close - 1);
+    if (close + 1 == host.size()) {
+      port_out = def_port;
+    } else if (host[close + 1] == ':') {
+      port_out = parse_int_in_range(host.substr(close + 2), 1, max_value);
+    } else {
+      throw DeviceError("url", "invalid IPv6 address, expected [addr]:port");
+    }
+    return;
+  }
+
   auto sep_it = std::find(host.begin(), host.end(), ':');
   if (sep_it == host.end()) {
     // host
@@ -581,6 +600,9 @@ static TCPOptions url_parse_tcp_options(
     take("key", options.tls_key);
     take("ca", options.tls_ca);
     take("verify", verify);
+    if (!server) {
+      take("server_name", options.tls_server_name);
+    }
 
     if (!verify.empty() && verify != "peer" && verify != "none") {
       throw DeviceError("url", "verify= should be 'peer' or 'none'");
@@ -735,7 +757,8 @@ MAVConnInterface::Ptr MAVConnInterface::open_url_no_connect(
 
   // copy host
   std::advance(proto_it, proto_end.length());
-  auto path_it = std::find(proto_it, url.end(), '/');
+  // the host ends at the path or, when there is none, at the query
+  auto path_it = std::find_if(proto_it, url.end(), [](char c) {return c == '/' || c == '?';});
   std::transform(
     proto_it, path_it,
     std::back_inserter(host),

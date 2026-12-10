@@ -15,6 +15,12 @@
  * @{
  */
 
+#if defined(__linux__)
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#endif
+
 #include <algorithm>
 #include <cassert>
 #include <future>
@@ -49,33 +55,83 @@ static bool resolve_address_tcp(
   io_context & io, size_t chan, std::string host, uint16_t port,
   tcp::endpoint & ep)
 {
-  bool result = false;
-  tcp::resolver resolver(io);
   error_code ec;
 
-
-  auto fn = [&](const tcp::endpoint & q_ep) {
-      ep = q_ep;
-      ep.port(port);
-      result = true;
-      CONSOLE_BRIDGE_logDebug(
-        PFXd "host %s resolved as %s", chan, host.c_str(), to_string_ss(ep).c_str());
-    };
-
-#if ASIO_VERSION >= 101200
-  for (auto q_ep : resolver.resolve(host, "", ec)) {
-    fn(q_ep);
+  // an address needs no resolver, and may be IPv6
+  const auto literal = asio::ip::make_address(host, ec);
+  if (!ec) {
+    ep = tcp::endpoint(literal, port);
+    return true;
   }
-#else
-  std::for_each(resolver.resolve(host, "", ec), tcp::resolver::iterator(), fn);
-#endif
+
+  // A name: IPv4 when it has one, as before; IPv6 otherwise.
+  tcp::resolver resolver(io);
+  bool have_v4 = false, have_v6 = false;
+  tcp::endpoint v6_ep;
+
+  for (const auto & entry : resolver.resolve(host, "", ec)) {
+    const tcp::endpoint q_ep = entry.endpoint();
+    if (q_ep.address().is_v4() && !have_v4) {
+      ep = q_ep;
+      have_v4 = true;
+    } else if (q_ep.address().is_v6() && !have_v6) {
+      v6_ep = q_ep;
+      have_v6 = true;
+    }
+  }
 
   if (ec) {
     CONSOLE_BRIDGE_logWarn(PFXd "resolve error: %s", chan, ec.message().c_str());
-    result = false;
+    return false;
+  }
+  if (!have_v4 && !have_v6) {
+    return false;
+  }
+  if (!have_v4) {
+    ep = v6_ep;
   }
 
-  return result;
+  ep.port(port);
+  CONSOLE_BRIDGE_logDebug(
+    PFXd "host %s resolved as %s", chan, host.c_str(), to_string_ss(ep).c_str());
+  return true;
+}
+
+//! host:port as it goes into a URL or a Host header, [host]:port for IPv6
+static std::string host_port(const std::string & host, uint16_t port)
+{
+  if (host.find(':') != std::string::npos) {
+    return "[" + host + "]:" + std::to_string(port);
+  }
+  return host + ":" + std::to_string(port);
+}
+
+/**
+ * Options of a connected socket. All of them are best effort.
+ *
+ * - no delay: MAVLink messages are small and should not wait for more data;
+ * - keepalive: a peer that vanished without closing (power, cable, NAT) is
+ *   noticed in about half a minute instead of the kernel's 15 or more. That
+ *   is what makes a client reconnect and a server free the slot.
+ */
+static void tune_socket(tcp::socket & socket)
+{
+  error_code ec;
+
+  socket.set_option(tcp::no_delay(true), ec);
+  socket.set_option(asio::socket_base::keep_alive(true), ec);
+
+#if defined(__linux__)
+  const int fd = socket.native_handle();
+  const int idle = 10, interval = 5, count = 3;
+  const unsigned int user_timeout_ms = 30000;
+
+  ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+  ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval));
+  ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
+  // also bounds how long unacknowledged data may stay in the send queue
+  ::setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &user_timeout_ms, sizeof(user_timeout_ms));
+#endif
 }
 
 static detail::TlsConfig tls_config(const TCPOptions & options)
@@ -258,7 +314,7 @@ MAVConnTCPClient::MAVConnTCPClient(
   options(options_),
   server_host(server_host_),
   server_port(server_port_),
-  remote_name(server_host_ + ":" + std::to_string(server_port_)),
+  remote_name(host_port(server_host_, server_port_)),
   resolver(io_context),
   timer(io_context),
   is_destroying(false),
@@ -466,13 +522,18 @@ void MAVConnTCPClient::fail(const std::string & reason)
     return;
   }
 
+  // The delay starts over only after a connection that lasted: a server that
+  // accepts and hangs up at once is not asked again every second.
+  if (was_connected && std::chrono::steady_clock::now() - connected_at >= RECONNECT_STABLE_TIME) {
+    reconnect_delay = RECONNECT_DELAY_MIN;
+  }
   const auto delay = reconnect_delay;
   reconnect_delay = std::min(reconnect_delay * 2, RECONNECT_DELAY_MAX);
 
   if (was_connected) {
     CONSOLE_BRIDGE_logError(
-      PFXd "connection to %s lost: %s, reconnecting", conn_id,
-      remote_name.c_str(), reason.c_str());
+      PFXd "connection to %s lost: %s, reconnecting in %.0f s", conn_id,
+      remote_name.c_str(), reason.c_str(), delay.count() / 1000.0);
     emit_peer_event(PEER_ANY, PeerEvent::closed);
   } else {
     CONSOLE_BRIDGE_logWarn(
@@ -520,7 +581,7 @@ void MAVConnTCPClient::start_connect()
     });
 
   resolver.async_resolve(
-    tcp::v4(), server_host, std::to_string(server_port),
+    server_host, std::to_string(server_port),
     [sthis, gen](error_code ec, tcp::resolver::results_type results) {
       if (sthis->closed || gen != sthis->generation) {
         return;
@@ -582,7 +643,10 @@ void MAVConnTCPClient::start_handshake()
     return;
   }
 
-  stream->async_handshake(accepted, server_host, make_cb<&MAVConnTCPClient::on_tls_handshake>());
+  tune_socket(stream->socket());
+  // the name the certificate is checked against, and sent as SNI
+  const auto & tls_name = options.tls_server_name.empty() ? server_host : options.tls_server_name;
+  stream->async_handshake(accepted, tls_name, make_cb<&MAVConnTCPClient::on_tls_handshake>());
 }
 
 void MAVConnTCPClient::on_tls_handshake(error_code ec, size_t)
@@ -686,9 +750,10 @@ void MAVConnTCPClient::on_ready()
 
     timer.cancel();
     connected = true;
+    connected_at = std::chrono::steady_clock::now();
+    tx_overflow = false;
   }
 
-  reconnect_delay = RECONNECT_DELAY_MIN;
   // a frame cut by the previous connection must not swallow the next one
   reset_rx_parser();
 
@@ -744,17 +809,29 @@ void MAVConnTCPClient::process_rx(uint8_t * data, size_t bytes)
 
 void MAVConnTCPClient::send_control(std::vector<uint8_t> && data)
 {
+  bool overflow = false;
   {
     std::lock_guard<std::mutex> lock(mutex);
     if (closed || !stream) {
       return;
     }
 
-    tx_control_q.push_back(std::move(data));
-    if (tx_in_progress) {
-      return;
+    // Answers to the peer's control frames. One that asks faster than it
+    // reads the answers (a flood of pings) is cut off, not buffered.
+    if (tx_control_q.size() >= MAX_CONTROL_QUEUE) {
+      overflow = true;
+    } else {
+      tx_control_q.push_back(std::move(data));
+      if (tx_in_progress) {
+        return;
+      }
+      tx_in_progress = true;
     }
-    tx_in_progress = true;
+  }
+
+  if (overflow) {
+    fail("too many control frames waiting, peer does not read");
+    return;
   }
 
   do_send();
@@ -845,20 +922,42 @@ void MAVConnTCPClient::enqueue(const char * who, Args && ... args)
   }
 
   bool start_chain = false;
+  bool drop_client = false;
   {
     std::lock_guard<std::mutex> lock(mutex);
 
     if (tx_q.size() >= MAX_TXQ_SIZE) {
-      throw std::length_error(std::string("MAVConnTCPClient::") + who + ": TX queue overflow");
-    }
+      if (!accepted) {
+        throw std::length_error(std::string("MAVConnTCPClient::") + who + ": TX queue overflow");
+      }
 
-    tx_q.emplace_back(std::forward<Args>(args)...);
-    // Only the producer that turns the queue from idle to active posts a send
-    // handler; an in-progress chain drains everything enqueued meanwhile.
-    if (!tx_in_progress) {
-      tx_in_progress = true;
-      start_chain = true;
+      // A client of the server that does not read. It is disconnected, and
+      // nothing is thrown: the caller is in the middle of sending the message
+      // to all clients, the others must still get it.
+      if (tx_overflow.exchange(true)) {
+        return;
+      }
+      drop_client = true;
+    } else {
+      tx_q.emplace_back(std::forward<Args>(args)...);
+      // Only the producer that turns the queue from idle to active posts a send
+      // handler; an in-progress chain drains everything enqueued meanwhile.
+      if (!tx_in_progress) {
+        tx_in_progress = true;
+        start_chain = true;
+      }
     }
+  }
+  if (drop_client) {
+    CONSOLE_BRIDGE_logWarn(
+      PFXd "client %s does not read, %zu messages waiting: disconnecting", conn_id,
+      remote_name.c_str(), static_cast<size_t>(MAX_TXQ_SIZE));
+    auto sthis = shared_from_this();
+    asio::post(
+      io_context, [sthis]() {
+        sthis->fail("send queue overflow");
+      });
+    return;
   }
   if (start_chain) {
     auto sthis = shared_from_this();
@@ -938,9 +1037,16 @@ MAVConnTCPServer::MAVConnTCPServer(
   CONSOLE_BRIDGE_logInform(PFXd "Bind address: %s", conn_id, to_string_ss(bind_ep).c_str());
 
   try {
-    acceptor.open(tcp::v4());
+    acceptor.open(bind_ep.protocol());
     acceptor.set_option(tcp::acceptor::reuse_address(true));
     acceptor.bind(bind_ep);
+#if defined(__linux__) && defined(TCP_FASTOPEN)
+    // Lets a client that uses TCP Fast Open send its first bytes (the TLS or
+    // WebSocket hello) with the SYN. Best effort, off unless the system allows it.
+    const int tfo_queue = 16;
+    ::setsockopt(
+      acceptor.native_handle(), IPPROTO_TCP, TCP_FASTOPEN, &tfo_queue, sizeof(tfo_queue));
+#endif
     acceptor.listen();
   } catch (asio::system_error & err) {
     throw DeviceError("tcp-l", err);

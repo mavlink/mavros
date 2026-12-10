@@ -44,32 +44,46 @@ static bool resolve_address_udp(
   io_context & io, size_t chan, std::string host, unsigned short port,
   udp::endpoint & ep)
 {
-  bool result = false;
-  udp::resolver resolver(io);
   error_code ec;
 
-  auto fn = [&](const udp::endpoint & q_ep) {
-      ep = q_ep;
-      ep.port(port);
-      result = true;
-      CONSOLE_BRIDGE_logDebug(
-        PFXd "host %s resolved as %s", chan, host.c_str(), to_string_ss(ep).c_str());
-    };
-
-#if ASIO_VERSION >= 101200
-  for (auto q_ep : resolver.resolve(host, "", ec)) {
-    fn(q_ep);
+  // an address needs no resolver, and may be IPv6
+  const auto literal = asio::ip::make_address(host, ec);
+  if (!ec) {
+    ep = udp::endpoint(literal, port);
+    return true;
   }
-#else
-  std::for_each(resolver.resolve(host, "", ec), udp::resolver::iterator(), fn);
-#endif
+
+  // A name: IPv4 when it has one, as before; IPv6 otherwise.
+  udp::resolver resolver(io);
+  bool have_v4 = false, have_v6 = false;
+  udp::endpoint v6_ep;
+
+  for (const auto & entry : resolver.resolve(host, "", ec)) {
+    const udp::endpoint q_ep = entry.endpoint();
+    if (q_ep.address().is_v4() && !have_v4) {
+      ep = q_ep;
+      have_v4 = true;
+    } else if (q_ep.address().is_v6() && !have_v6) {
+      v6_ep = q_ep;
+      have_v6 = true;
+    }
+  }
 
   if (ec) {
     CONSOLE_BRIDGE_logWarn(PFXd "resolve error: %s", chan, ec.message().c_str());
-    result = false;
+    return false;
+  }
+  if (!have_v4 && !have_v6) {
+    return false;
+  }
+  if (!have_v4) {
+    ep = v6_ep;
   }
 
-  return result;
+  ep.port(port);
+  CONSOLE_BRIDGE_logDebug(
+    PFXd "host %s resolved as %s", chan, host.c_str(), to_string_ss(ep).c_str());
+  return true;
 }
 
 MAVConnUDP::MAVConnUDP(
@@ -104,6 +118,9 @@ MAVConnUDP::MAVConnUDP(
   CONSOLE_BRIDGE_logInform(PFXd "Bind address: %s", conn_id, to_string_ss(bind_ep).c_str());
 
   if (remote_host == BROADCAST_REMOTE_HOST || remote_host == PERMANENT_BROADCAST_REMOTE_HOST) {
+    if (!bind_ep.address().is_v4()) {
+      throw DeviceError("udp", "broadcast needs an IPv4 bind address");
+    }
     permanent_broadcast = remote_host == PERMANENT_BROADCAST_REMOTE_HOST;
     broadcast_discovery = !permanent_broadcast;
     broadcast_ep = udp::endpoint(asio::ip::address_v4::broadcast(), remote_port);
@@ -114,6 +131,9 @@ MAVConnUDP::MAVConnUDP(
     udp::endpoint remote_ep;
 
     if (resolve_address_udp(io_context, conn_id, remote_host, remote_port, remote_ep)) {
+      if (remote_ep.protocol() != bind_ep.protocol()) {
+        throw DeviceError("udp", "bind and remote addresses must both be IPv4 or both IPv6");
+      }
       CONSOLE_BRIDGE_logInform(PFXd "Remote address: %s", conn_id, to_string_ss(remote_ep).c_str());
 
       auto remote = std::make_shared<Remote>();
@@ -131,7 +151,7 @@ MAVConnUDP::MAVConnUDP(
   update_has_targets_locked();
 
   try {
-    socket.open(udp::v4());
+    socket.open(bind_ep.protocol());
 
     // set buffer opt. size from QGC
     socket.set_option(udps::reuse_address(true));
@@ -325,9 +345,17 @@ static inline bool is_transient_udp_error(const asio::error_code & error)
 }
 
 //! An address we may send to after hearing from it.
-static inline bool is_acceptable_remote(const udp::endpoint & ep)
+static inline bool is_acceptable_remote(const udp::endpoint & ep, const udp::endpoint & local)
 {
   const auto addr = ep.address();
+
+  // Our own socket: a forged datagram with that source would make the link
+  // send everything to itself and receive it again.
+  if (ep.port() == local.port() &&
+    (addr == local.address() || (local.address().is_unspecified() && addr.is_loopback())))
+  {
+    return false;
+  }
 
   return ep.port() != 0 &&
          !addr.is_unspecified() &&
@@ -536,7 +564,7 @@ void MAVConnUDP::handle_datagram(size_t bytes_received)
     return;
   }
 
-  if (!is_acceptable_remote(sender)) {
+  if (!is_acceptable_remote(sender, bind_ep)) {
     CONSOLE_BRIDGE_logDebug(
       PFXd "datagram from %s ignored", conn_id, to_string_ss(sender).c_str());
     return;

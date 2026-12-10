@@ -72,6 +72,9 @@ struct TCPOptions
   std::string tls_ca {};
   //! Client: verify the server certificate and host name.
   bool tls_verify {true};
+  //! Client: name to verify the server certificate against and to send as
+  //! SNI, when it is not the host of the URL (connecting by address).
+  std::string tls_server_name;
   //! Server: clients must present a certificate signed by tls_ca.
   bool tls_verify_client {false};
 
@@ -105,6 +108,10 @@ public:
   //! First delay before connecting again, doubled up to RECONNECT_DELAY_MAX.
   static constexpr std::chrono::milliseconds RECONNECT_DELAY_MIN {1000};
   static constexpr std::chrono::milliseconds RECONNECT_DELAY_MAX {30000};
+  //! A connection that lasted that long starts the delay over.
+  static constexpr std::chrono::milliseconds RECONNECT_STABLE_TIME {10000};
+  //! Control frames (pong, close) that may wait to be sent.
+  static constexpr size_t MAX_CONTROL_QUEUE = 16;
   //! Time for connect, TLS and WebSocket handshakes together.
   static constexpr std::chrono::milliseconds HANDSHAKE_TIMEOUT {10000};
 
@@ -186,6 +193,9 @@ private:
   //! Connection attempt number. Completions of older attempts are ignored.
   uint32_t generation;
   std::chrono::milliseconds reconnect_delay;
+  std::chrono::steady_clock::time_point connected_at;
+  //! An accepted client whose send queue filled up is being disconnected.
+  std::atomic<bool> tx_overflow {false};
 
   bool tx_in_progress;
   bool tx_is_control;

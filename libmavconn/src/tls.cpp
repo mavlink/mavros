@@ -52,6 +52,58 @@ bool tls_supported()
   return true;
 }
 
+/**
+ * One line about a certificate for the log: who it is, what key, until when,
+ * and the SHA-256 fingerprint to compare with `openssl x509 -fingerprint -sha256`.
+ * Nothing secret is in there.
+ */
+static std::string describe_cert(X509 * cert)
+{
+  if (!cert) {
+    return "none";
+  }
+
+  std::string out;
+  char name[256] = {};
+  if (X509_NAME_get_text_by_NID(
+      X509_get_subject_name(cert), NID_commonName, name, sizeof(name)) > 0)
+  {
+    out += std::string("CN=") + name;
+  } else {
+    out += "no CN";
+  }
+
+  if (EVP_PKEY * key = X509_get0_pubkey(cert)) {
+    const char * type = OBJ_nid2sn(EVP_PKEY_base_id(key));
+    out += std::string(", ") + (type ? type : "key") + " " + std::to_string(EVP_PKEY_bits(key));
+  }
+
+  if (BIO * bio = BIO_new(BIO_s_mem())) {
+    char * data = nullptr;
+    if (ASN1_TIME_print(bio, X509_get0_notAfter(cert))) {
+      const long len = BIO_get_mem_data(bio, &data);  // NOLINT(runtime/int)
+      out += ", until " + std::string(data, len);
+    }
+    BIO_free(bio);
+  }
+
+  unsigned char md[EVP_MAX_MD_SIZE];
+  unsigned int md_len = 0;
+  if (X509_digest(cert, EVP_sha256(), md, &md_len)) {
+    static const char hex[] = "0123456789ABCDEF";
+    out += ", sha256 ";
+    for (unsigned int i = 0; i < md_len; i++) {
+      if (i != 0) {
+        out += ':';
+      }
+      out += hex[md[i] >> 4];
+      out += hex[md[i] & 0x0f];
+    }
+  }
+
+  return out;
+}
+
 std::shared_ptr<TlsContext> make_tls_context(bool server, const TlsConfig & config)
 {
   namespace ssl = asio::ssl;
@@ -69,8 +121,18 @@ std::shared_ptr<TlsContext> make_tls_context(bool server, const TlsConfig & conf
       throw DeviceError("tls", "cert= and key= must be given together");
     }
     if (!config.cert.empty()) {
+      // A key protected by a pass phrase fails to load here. Without that
+      // OpenSSL would ask for it on the terminal and block the node.
+      ctx.set_password_callback(
+        [](size_t, ssl::context::password_purpose) {
+          return std::string();
+        });
       ctx.use_certificate_chain_file(config.cert);
       ctx.use_private_key_file(config.key, ssl::context::pem);
+
+      CONSOLE_BRIDGE_logInform(
+        PFX "%s certificate: %s", server ? "server" : "client",
+        describe_cert(SSL_CTX_get0_certificate(ctx.native_handle())).c_str());
     }
 
     if (server) {
@@ -136,8 +198,12 @@ public:
     namespace ssl = asio::ssl;
 
     if (!server) {
-      // SNI
-      SSL_set_tlsext_host_name(stream.native_handle(), host.c_str());
+      // SNI is for names only
+      asio::error_code addr_ec;
+      asio::ip::make_address(host, addr_ec);
+      if (addr_ec) {
+        SSL_set_tlsext_host_name(stream.native_handle(), host.c_str());
+      }
 
       if (context->verify) {
 #if ASIO_VERSION >= 101600
@@ -151,7 +217,15 @@ public:
     auto self = shared_from_this();
     stream.async_handshake(
       server ? ssl::stream_base::server : ssl::stream_base::client,
-      [self, cb](asio::error_code ec) {
+      [self, this, cb](asio::error_code ec) {
+        if (!ec) {
+          // who is on the other side, to compare the fingerprint with
+          X509 * peer = SSL_get_peer_certificate(stream.native_handle());
+          if (peer) {
+            CONSOLE_BRIDGE_logInform(PFX "peer certificate: %s", describe_cert(peer).c_str());
+            X509_free(peer);
+          }
+        }
         cb(ec, 0);
       });
   }

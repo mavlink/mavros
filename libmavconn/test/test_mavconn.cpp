@@ -374,6 +374,15 @@ public:
   : socket(io, asio::ip::udp::endpoint(asio::ip::address_v4::loopback(), 0))
   {}
 
+  //! A second socket on a port that is already in use, to forge its address.
+  explicit RawUDP(uint16_t shared_port)
+  : socket(io)
+  {
+    socket.open(asio::ip::udp::v4());
+    socket.set_option(asio::ip::udp::socket::reuse_address(true));
+    socket.bind(asio::ip::udp::endpoint(asio::ip::address_v4::loopback(), shared_port));
+  }
+
   void send_to(uint16_t port, const std::vector<uint8_t> & data)
   {
     socket.send_to(
@@ -862,6 +871,105 @@ TEST(UDP_REMOTES, max_peers_from_url)
   wide->close();
 }
 
+// A datagram that claims to come from the link's own address is not a peer:
+// the link would send everything to itself.
+TEST(UDP_REMOTES, own_address_is_not_a_peer)
+{
+  std::atomic<int> rx {0};
+
+  auto link = MAVConnInterface::open_url_no_connect("udp://127.0.0.1:45068@");
+  link->connect([&](const mavlink_message_t *, const Framing) {rx++;});
+
+  {
+    RawUDP forger(45068);
+    forger.send_to(45068, heartbeat_frame(7));
+
+    // whichever of the two sockets gets it, nobody becomes a peer
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    EXPECT_TRUE(link->get_peers().empty());
+  }
+
+  RawUDP gcs;
+  gcs.send_to(45068, heartbeat_frame(8));
+  EXPECT_TRUE(wait_until([&]() {return link->get_peers().size() == 1u;}));
+
+  link->close();
+}
+
+static bool have_ipv6_loopback()
+{
+  asio::io_context io;
+  asio::ip::udp::socket socket(io);
+  asio::error_code ec;
+
+  socket.open(asio::ip::udp::v6(), ec);
+  if (!ec) {
+    socket.bind(asio::ip::udp::endpoint(asio::ip::address_v6::loopback(), 0), ec);
+  }
+  return !ec;
+}
+
+TEST(IPV6, url_parsing)
+{
+  MAVConnInterface::Ptr bad;
+  EXPECT_THROW(bad = MAVConnInterface::open_url_no_connect("udp://[::1:45070@"), DeviceError);
+  EXPECT_THROW(bad = MAVConnInterface::open_url_no_connect("udp://[]:45070@"), DeviceError);
+  EXPECT_THROW(bad = MAVConnInterface::open_url_no_connect("udp://[::1]45070@"), DeviceError);
+  EXPECT_THROW(bad = MAVConnInterface::open_url_no_connect("tcp-l://[::1]:x"), DeviceError);
+
+  if (!have_ipv6_loopback()) {
+    GTEST_SKIP() << "no IPv6 loopback here";
+  }
+
+  // one family per UDP socket, and broadcast is IPv4 only
+  EXPECT_THROW(
+    bad = MAVConnInterface::open_url_no_connect("udp://[::1]:45070@127.0.0.1:45071"), DeviceError);
+  EXPECT_THROW(bad = MAVConnInterface::open_url_no_connect("udp-b://[::1]:45070@"), DeviceError);
+}
+
+TEST(IPV6, udp_tcp_and_websocket_links)
+{
+  if (!have_ipv6_loopback()) {
+    GTEST_SKIP() << "no IPv6 loopback here";
+  }
+
+  struct Case
+  {
+    const char * server;
+    const char * client;
+  };
+
+  for (const auto & c : {
+    Case{"udp://[::1]:45072@", "udp://[::1]:45073@[::1]:45072"},
+    Case{"tcp-l://[::1]:57630", "tcp://[::1]:57630"},
+      // no path: the query follows the port
+    Case{"ws-l://[::1]:57631?ids=1,240", "ws://[::1]:57631?ids=42,200"},
+  })
+  {
+    std::atomic<int> client_rx {0};
+
+    auto server = MAVConnInterface::open_url_no_connect(c.server);
+    server->connect(
+      [&](const mavlink_message_t * msg, const Framing) {
+        server->send_message(msg);
+      });
+    auto client = MAVConnInterface::open_url_no_connect(c.client);
+    client->connect([&](const mavlink_message_t *, const Framing) {client_rx++;});
+
+    ASSERT_TRUE(wait_until([&]() {return client->is_connected();}, std::chrono::seconds(5))) <<
+      c.client;
+    send_heartbeat(client.get());
+    EXPECT_TRUE(wait_until([&]() {return client_rx == 1;})) << c.client;
+
+    const auto peers = server->get_peers();
+    ASSERT_EQ(peers.size(), 1u) << c.server;
+    EXPECT_EQ(peers[0].address.rfind("[::1]:", 0), 0u) << peers[0].address;
+
+    client->close();
+    server->close();
+  }
+}
+
 // With ?batch= the messages waiting in the queue share datagrams.
 TEST(UDP_REMOTES, batch_packs_queued_messages)
 {
@@ -1268,6 +1376,15 @@ public:
     asio::write(socket, asio::buffer(data));
   }
 
+  //! Send without reading anything back; false once the other side hung up.
+  bool try_send(const std::vector<uint8_t> & data)
+  {
+    asio::error_code ec;
+    socket.non_blocking(false);
+    asio::write(socket, asio::buffer(data), ec);
+    return !ec;
+  }
+
   //! Read until the text shows up, the connection ends or time is out.
   std::string read_until(const std::string & what)
   {
@@ -1354,6 +1471,80 @@ TEST_F(TCP, max_peers_from_url)
     DeviceError);
 
   third->close();
+  server->close();
+}
+
+// A client that stops reading is disconnected when its queue is full. The
+// other clients keep getting every message.
+TEST_F(TCP, stalled_client_is_disconnected)
+{
+  std::atomic<int> good_rx {0};
+
+  auto server = MAVConnInterface::open_url_no_connect("tcp-l://127.0.0.1:57612");
+  server->connect(MAVConnInterface::ReceivedCb());
+
+  // accepted first, so it is ahead of the good one in the list
+  RawTCP stalled(57612);
+  ASSERT_TRUE(wait_until([&]() {return server->get_peers().size() == 1u;}));
+
+  auto good = std::make_shared<MAVConnTCPClient>(44, 200, "127.0.0.1", 57612);
+  good->connect([&](const mavlink_message_t *, const Framing) {good_rx++;});
+  ASSERT_TRUE(wait_until([&]() {return server->get_peers().size() == 2u;}));
+
+  // fill the socket buffers of the one that does not read, then its queue
+  int sent = 0;
+  for (; sent < 3000000 && server->get_peers().size() == 2u; sent++) {
+    ASSERT_NO_THROW(send_heartbeat(server.get()));
+    if (sent % 512 == 511) {
+      // let the good client keep up
+      ASSERT_TRUE(wait_until([&]() {return good_rx >= sent - 400;}, std::chrono::seconds(5)));
+    }
+  }
+  EXPECT_TRUE(wait_until([&]() {return server->get_peers().size() == 1u;}));
+  EXPECT_TRUE(good->is_connected());
+
+  // nothing was lost for the good one
+  EXPECT_TRUE(wait_until([&]() {return good_rx == sent;}, std::chrono::seconds(5))) <<
+    good_rx << " of " << sent;
+
+  good->close();
+  server->close();
+}
+
+// Pings are answered, but the answers are not piled up for a peer that does
+// not read them.
+TEST(WS, ping_flood_is_cut_off)
+{
+  auto server = MAVConnInterface::open_url_no_connect("ws-l://127.0.0.1:57632");
+  server->connect(MAVConnInterface::ReceivedCb());
+
+  RawTCP client(57632);
+  client.send(
+    std::string(
+      "GET / HTTP/1.1\r\n"
+      "Host: 127.0.0.1:57632\r\n"
+      "Upgrade: websocket\r\n"
+      "Connection: Upgrade\r\n"
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+      "Sec-WebSocket-Version: 13\r\n"
+      "\r\n"));
+  ASSERT_NE(client.read_until("\r\n\r\n").find(" 101 "), std::string::npos);
+  ASSERT_TRUE(wait_until([&]() {return server->get_peers().size() == 1u;}));
+
+  std::vector<uint8_t> pings;
+  const std::vector<uint8_t> payload(125, 0x55);
+  for (int i = 0; i < 64; i++) {
+    const auto ping = ws_frame(0x89, payload, true);
+    pings.insert(pings.end(), ping.begin(), ping.end());
+  }
+
+  // never reads the pongs: megabytes of them would have to be kept
+  bool alive = true;
+  for (int i = 0; i < 20000 && alive && !server->get_peers().empty(); i++) {
+    alive = client.try_send(pings);
+  }
+  EXPECT_TRUE(wait_until([&]() {return server->get_peers().empty();}));
+
   server->close();
 }
 
@@ -1600,6 +1791,21 @@ TEST(WSS, link_echo_and_verification)
   std::this_thread::sleep_for(std::chrono::milliseconds(500));
   EXPECT_FALSE(wrong_name->is_connected());
   wrong_name->close();
+
+  // server_name= is what the certificate is checked against, whatever the
+  // host of the URL is
+  auto misnamed = MAVConnInterface::open_url_no_connect(
+    "wss://localhost:57623/?server_name=gcs.example.org&ca=" + tc.cert);
+  misnamed->connect(MAVConnInterface::ReceivedCb());
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  EXPECT_FALSE(misnamed->is_connected());
+  misnamed->close();
+
+  auto named_ip = MAVConnInterface::open_url_no_connect(
+    "wss://127.0.0.1:57623/?server_name=localhost&ca=" + tc.cert);
+  named_ip->connect(MAVConnInterface::ReceivedCb());
+  EXPECT_TRUE(wait_until([&]() {return named_ip->is_connected();}, std::chrono::seconds(5)));
+  named_ip->close();
 
   // explicitly not verifying
   auto careless = MAVConnInterface::open_url_no_connect("wss://127.0.0.1:57623/?verify=none");
