@@ -224,6 +224,10 @@ public:
     //     if sts[0].isdigit():
     //         sts = 'SENSOR_' + sts
     //
+    //     # keep the diagnostic key and the line short: drop a long trailing remark
+    //     if len(desc) > 60:
+    //         desc = desc.split(' (', 1)[0]
+    //
     //     cog.outl(f"""check_flag("{desc.strip()}", STS::{sts});""")
     // ]]]
     check_flag("3D gyro", STS::SENSOR_3D_GYRO);
@@ -257,10 +261,8 @@ public:
     check_flag("pre-arm check status. Always healthy when armed", STS::PREARM_CHECK);
     check_flag("Avoidance/collision prevention", STS::OBSTACLE_AVOIDANCE);
     check_flag("propulsion (actuator, esc, motor or propellor)", STS::PROPULSION);
-    check_flag(
-          "Extended bit-field are used for further sensor status bits (needs to be set in onboard_control_sensors_present only)",
-          STS::EXTENSION_USED);
-    // [[[end]]] (sum: 42p/rlJj6L)
+    check_flag("Extended bit-field are used for further sensor status bits", STS::EXTENSION_USED);
+    // [[[end]]] (sum: MYARUeSr7T)
 
     stat.addf("CPU Load (%)", "%.1f", last_st.load / 10.0);
     stat.addf("Drop rate (%)", "%.1f", last_st.drop_rate_comm / 10.0);
