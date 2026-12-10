@@ -98,7 +98,7 @@ In addition, this script will re-generate all files with cog code:
 ./tools/cogall.sh
 ```
 
-[cog]: https://nedbatchelder.com/code/cog/
+[cog]: https://cog.readthedocs.io/
 [ets]: https://github.com/mavlink/mavros/blob/ros2/mavros/src/lib/enum_to_string.cpp
 [pml]: https://mavlink.io/en/mavgen_python/
 [uv]: https://github.com/astral-sh/uv

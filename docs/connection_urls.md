@@ -1,7 +1,7 @@
 Connection URLs
 ===============
 
-Both MAVROS and the underlying [libmavconn](https://github.com/mavlink/mavros/blob/master/libmavconn/README.md) transport
+Both MAVROS and the underlying [libmavconn](https://github.com/mavlink/mavros/blob/ros2/libmavconn/README.md) transport
 describe a link to an autopilot or ground station with a single URL. You can use
 any supported type for the FCU and GCS connections.
 
@@ -20,7 +20,7 @@ Supported schemas
   - WebSocket client: `ws://[server_host][:port][/path][?ids=sysid,compid]`
   - WebSocket server: `ws-l://[bind_host][:port][/?ids=sysid,compid]`
   - WebSocket over TLS client: `wss://[server_host][:port][/path][?ca=file&cert=file&key=file&verify=peer|none&ids=sysid,compid]`
-  - WebSocket over TLS server: `wss-l://[bind_host][:port]/?cert=file&key=file[&ca=file&ids=sysid,compid]`
+  - WebSocket over TLS server: `wss-l://[bind_host][:port]/?cert=file&key=file[&ca=file&verify=peer|none&ids=sysid,compid]`
 
 
 Examples

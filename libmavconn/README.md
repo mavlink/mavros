@@ -29,13 +29,14 @@ Supported schemas:
   - WebSocket client: `ws://[server_host][:port][/path][?ids=sysid,compid]`
   - WebSocket server: `ws-l://[bind_host][:port][/?ids=sysid,compid]`
   - WebSocket over TLS client: `wss://[server_host][:port][/path][?ca=file&cert=file&key=file&verify=peer|none&ids=sysid,compid]`
-  - WebSocket over TLS server: `wss-l://[bind_host][:port]/?cert=file&key=file[&ca=file&ids=sysid,compid]`
+  - WebSocket over TLS server: `wss-l://[bind_host][:port]/?cert=file&key=file[&ca=file&verify=peer|none&ids=sysid,compid]`
 
 Note: ids from URL overrides ids given by system\_id & component\_id parameters.
 
 `wss` and `wss-l` need libmavconn built with OpenSSL (`-DMAVCONN_ENABLE_TLS=ON`, the default
 when OpenSSL is found). See [connection URLs](../docs/connection_urls.md) for the TLS
-arguments and for how peers, reconnects and WebSocket framing work.
+arguments, the other options (`max_peers`, `batch`), IPv6 addresses, and for how
+peers, reconnects and WebSocket framing work.
 
 
 Dependencies
@@ -49,19 +50,19 @@ Same as for mavros:
   - compiler with C++20 support
 
 
-Shared io_service (optional)
+Shared io_context (optional)
 ----------------------------
 
-By default each connection owns and runs its own `asio::io_service` thread.
-For multi-connection setups you can provide a shared `asio::io_service` and
+By default each connection owns and runs its own `asio::io_context` thread.
+For multi-connection setups you can provide a shared `asio::io_context` and
 run it from your own thread pool.
 
 ```cpp
 #include <asio.hpp>
 #include <mavconn/interface.hpp>
 
-asio::io_service shared_io;
-auto work = std::make_unique<asio::io_service::work>(shared_io);
+asio::io_context shared_io;
+auto work = asio::make_work_guard(shared_io);
 std::jthread io_thread([&]() { shared_io.run(); });
 
 auto conn = mavconn::MAVConnInterface::open_url(
@@ -86,4 +87,4 @@ Licensed under terms of [*LGPLv3*][lgpllic], [*BSD*][bsdlic], or [*GPLv3*][gplli
 [mr]: https://github.com/mavlink/mavros
 [lgpllic]: https://www.gnu.org/licenses/lgpl.html
 [gpllic]: https://www.gnu.org/licenses/gpl.html
-[bsdlic]: https://github.com/mavlink/mavros/blob/master/LICENSE-BSD.txt
+[bsdlic]: https://github.com/mavlink/mavros/blob/ros2/LICENSE-BSD.txt
