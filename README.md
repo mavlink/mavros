@@ -1,6 +1,6 @@
 # MAVROS
 
-[![GitHub release (latest by date)](https://img.shields.io/github/v/release/mavlink/mavros)](https://github.com/mavlink/mavros/releases) [![Documentation](https://readthedocs.org/projects/mavros/badge/?version=latest)](https://mavros.readthedocs.io/en/latest/) [![CI](https://github.com/mavlink/mavros/actions/workflows/main.yml/badge.svg)](https://github.com/mavlink/mavros/actions/workflows/main.yml) [![Gitter](https://badges.gitter.im/Join%20Chat.svg)](https://gitter.im/mavlink/mavros)
+[![GitHub release (latest by date)](https://img.shields.io/github/v/release/mavlink/mavros)](https://github.com/mavlink/mavros/releases) [![Documentation](https://readthedocs.org/projects/mavros/badge/?version=latest)](https://mavros.readthedocs.io/en/latest/) [![CI](https://github.com/mavlink/mavros/actions/workflows/main.yml/badge.svg)](https://github.com/mavlink/mavros/actions/workflows/main.yml)
 
 **A MAVLink-to-ROS 2 bridge for drones.**
 
@@ -99,10 +99,11 @@ waypoint missions.
 
 Ask questions (not bug reports) on:
 
-- [MAVROS Gitter](https://gitter.im/mavlink/mavros)
 - [PX4 Discuss](https://discuss.px4.io/)
 - [PX4 Slack](https://slack.px4.io/)
 - [ArduPilot Discuss](https://discuss.ardupilot.org/)
+- [COEX support chat](https://t.me/COEXHelpdesk) (Telegram) - PX4 and Clover drones, by Copter Express
+- [Flix chat](https://t.me/opensourcequadcopterchat) (Telegram) - the Flix open source quadcopter, by Oleg Kalachev
 
 ## CI status
 
