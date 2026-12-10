@@ -134,6 +134,22 @@ public:
   std::set<addr_t> remote_addrs;         // remotes that we heard there, see remote_key()
   std::set<addr_t> stale_addrs;          // temporary storage for stale remote addrs
 
+  // Lock-free filter in front of remote_addrs for the receive path: a slot
+  // holds (source key, epoch) of a message that already went through the
+  // locked update. The same source seen again in the same epoch has nothing
+  // to update, which is the case for nearly every message.
+  // The epoch changes whenever an address may have been removed or marked
+  // stale, which makes every slot miss once.
+  static constexpr size_t SEEN_SLOTS = 64;
+  std::array<std::atomic<uint64_t>, SEEN_SLOTS> seen_cache {};
+  std::atomic<uint32_t> seen_epoch {1};
+
+  //! Call with remote_addrs_mutex held, after removing or staling addresses.
+  void invalidate_seen()
+  {
+    seen_epoch.fetch_add(1, std::memory_order_release);
+  }
+
   // "ep:<id>" string used as the Mavlink message frame_id in the hot path.
   // Computed once via set_id() before the endpoint is published to the
   // router, so this is a plain string read with no locking.
@@ -329,7 +345,7 @@ public:
       kv.second->parent = nullptr;
     }
     endpoints.clear();
-    remote_index.clear();
+    reset_index();
   }
 
   void route_message(Endpoint::SharedPtr src, const mavlink_message_t * msg, const Framing framing);
@@ -355,12 +371,18 @@ private:
   std::unordered_map<id_t, Endpoint::SharedPtr> endpoints;
 
   // Reverse reachability index: remote address -> endpoints (and their peers)
-  // that can receive on it. Built lazily from `endpoints`/`remote_addrs` in rebuild_remote_index()
-  // and kept in sync synchronously on add/del. Guards: index_mutex.
-  std::shared_mutex index_mutex;
-  std::unordered_map<addr_t, std::vector<RouteTarget>> remote_index;
-  // Set when any endpoint's reachability set changed since the last rebuild.
-  // Cleared only by the thread that wins the CAS in route_message().
+  // that can receive on it.
+  //
+  // It is immutable once built. A change (endpoint added or removed, remote
+  // learned or forgotten) only raises remote_index_dirty; the next routed
+  // message builds a new index and publishes it under a new version.
+  // A routing thread keeps its own reference to the index it last used and
+  // compares versions, so routing a message takes no lock and writes no
+  // shared memory besides the counters.
+  using RouteIndex = std::unordered_map<addr_t, std::vector<RouteTarget>>;
+  std::mutex index_mutex;                           // guards remote_index
+  std::shared_ptr<const RouteIndex> remote_index;   // the published index
+  std::atomic<uint64_t> remote_index_version{0};    // unique over all routers
   std::atomic<bool> remote_index_dirty{true};
 
   std::atomic<size_t> stat_msg_routed;      //!< amount of messages came to route_messages()
@@ -385,12 +407,14 @@ private:
   void periodic_reconnect_endpoints();
   void periodic_clear_stale_remote_addrs();
 
-  // Rebuild remote_index from the current endpoints. Caller must hold a
-  // unique_lock on index_mutex.
+  // Build remote_index from the current endpoints and publish it.
+  // Caller must hold index_mutex.
   void rebuild_remote_index();
-  // Remove an endpoint from every remote_index list. Caller must hold a
-  // unique_lock on index_mutex.
-  void remove_from_index(const Endpoint::SharedPtr & ep);
+  // Publish an empty index; the next routed message builds a real one.
+  void reset_index();
+  // The index to route with, from the thread's cache when it is current.
+  std::shared_ptr<const RouteIndex> acquire_index();
+  void release_index(std::shared_ptr<const RouteIndex> && index);
 
   std::once_flag param_init_flag;
   void param_init()

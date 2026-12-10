@@ -49,7 +49,7 @@ void Router::route_message(
   Endpoint::SharedPtr src, const mavlink_message_t * msg,
   const Framing framing)
 {
-  this->stat_msg_routed++;
+  this->stat_msg_routed.fetch_add(1, std::memory_order_relaxed);
 
   // find message destination target
   addr_t target_addr = 0x0000;
@@ -63,27 +63,19 @@ void Router::route_message(
     }
   }
 
-  // Lazily rebuild the reverse index if the receive path flagged it stale.
-  // The flag is cleared only while holding index_mutex, so a thread cannot
-  // observe the flag as clear and read a stale/empty index: any reader that
-  // sees the flag raised waits on index_mutex until the rebuilding thread
-  // publishes the fresh map. The plain load keeps the hot (already-current)
-  // path a read-only cache hit with no lock.
-  if (remote_index_dirty.load(std::memory_order_acquire)) {
-    std::unique_lock<std::shared_mutex> index_lock(index_mutex);
-    if (remote_index_dirty.exchange(false)) {
-      rebuild_remote_index();
-    }
-  }
+  // Targeted matches win over broadcast; if an addressed message matched
+  // nothing, fall back to the broadcast set.
+  // The index is immutable and stays borrowed for the duration of the call,
+  // which also keeps the endpoints in it alive.
+  auto index = acquire_index();
 
-  // Look up matches in the reverse index. Targeted matches win over broadcast;
-  // if an addressed message matched nothing, fall back to the broadcast set.
-  // The broadcast lookup is only done when actually needed.
-  auto collect_from = [&](addr_t addr, TargetList & out) {
-      auto it = remote_index.find(addr);
-      if (it == remote_index.end()) {
-        return;
+  auto send_to = [&](addr_t addr) -> size_t {
+      auto it = index->find(addr);
+      if (it == index->end()) {
+        return 0;
       }
+
+      size_t cnt = 0;
       for (const auto & dest : it->second) {
         if (src->id == dest.ep->id) {
           continue;     // do not echo message, not even to other peers of the endpoint
@@ -91,37 +83,30 @@ void Router::route_message(
         if (src->link_type == dest.ep->link_type) {
           continue;     // drop messages between same type FCU/GCS/UAS
         }
-        out.push_back(dest);
+        dest.ep->send_message(msg, framing, src->frame_id(), dest.peer);
+        cnt++;
       }
+      return cnt;
     };
 
-  TargetList targets;
   bool targeted_hit = false;
-  {
-    std::shared_lock<std::shared_mutex> index_lock(index_mutex);
-
-    if (target_addr == 0x0000) {
-      collect_from(0x0000, targets);
-    } else {
-      collect_from(target_addr, targets);
-      if (!targets.empty()) {
-        targeted_hit = true;
-      } else {
-        // targeted message matched nothing: retry as broadcast
-        collect_from(0x0000, targets);
-      }
-    }
-  }   // index_lock released; targets holds SharedPtrs so endpoints stay alive
-
-  for (const auto & dest : targets) {
-    dest.ep->send_message(msg, framing, src->frame_id(), dest.peer);
+  size_t sent_cnt = 0;
+  if (target_addr != 0x0000) {
+    sent_cnt = send_to(target_addr);
+    targeted_hit = sent_cnt > 0;
   }
-  const auto sent_cnt = targets.size();
+  if (sent_cnt == 0) {
+    // broadcast, or a targeted message that matched nothing
+    sent_cnt = send_to(0x0000);
+  }
+
+  release_index(std::move(index));
 
   // update stats
-  this->stat_msg_sent.fetch_add(sent_cnt);
-  if (sent_cnt == 0) {
-    this->stat_msg_dropped++;
+  if (sent_cnt != 0) {
+    this->stat_msg_sent.fetch_add(sent_cnt, std::memory_order_relaxed);
+  } else {
+    this->stat_msg_dropped.fetch_add(1, std::memory_order_relaxed);
 
     auto lg = get_logger();
     auto clock = get_clock();
@@ -137,33 +122,82 @@ void Router::route_message(
   }
 }
 
+namespace
+{
+// Versions are unique in the process, so that an index cached by a thread
+// is never taken for the one of another Router.
+std::atomic<uint64_t> index_version_counter {0};
+
+struct IndexCache
+{
+  uint64_t version {0};
+  std::shared_ptr<const void> index;
+};
+
+thread_local IndexCache index_cache;
+}  // namespace
+
 void Router::rebuild_remote_index()
 {
-  // Caller must hold a unique_lock on index_mutex. Lock order: index_mutex ->
-  // mu -> remote_addrs_mutex, matching add/del.
-  remote_index.clear();
+  // Caller must hold index_mutex.
+  // Lock order: index_mutex -> mu -> remote_addrs_mutex.
+  auto index = std::make_shared<RouteIndex>();
 
-  std::shared_lock lock(mu);
-  for (const auto & kv : endpoints) {
-    const auto & ep = kv.second;
-    std::shared_lock ep_lock(ep->remote_addrs_mutex);
-    for (addr_t key : ep->remote_addrs) {
-      remote_index[remote_addr(key)].push_back(RouteTarget(ep, remote_peer(key)));
+  {
+    std::shared_lock lock(mu);
+    for (const auto & kv : endpoints) {
+      const auto & ep = kv.second;
+      std::shared_lock ep_lock(ep->remote_addrs_mutex);
+      for (addr_t key : ep->remote_addrs) {
+        (*index)[remote_addr(key)].push_back(RouteTarget(ep, remote_peer(key)));
+      }
     }
   }
+
+  remote_index = std::move(index);
+  remote_index_version.store(++index_version_counter, std::memory_order_release);
 }
 
-void Router::remove_from_index(const Endpoint::SharedPtr & ep)
+void Router::reset_index()
 {
-  // Caller must hold a unique_lock on index_mutex.
-  for (auto & kv : remote_index) {
-    auto & vec = kv.second;
-    vec.erase(
-      std::remove_if(
-        vec.begin(), vec.end(),
-        [&ep](const RouteTarget & target) {return target.ep == ep;}),
-      vec.end());
+  std::lock_guard<std::mutex> lock(index_mutex);
+
+  remote_index = std::make_shared<RouteIndex>();
+  remote_index_version.store(++index_version_counter, std::memory_order_release);
+  remote_index_dirty.store(true, std::memory_order_release);
+}
+
+std::shared_ptr<const Router::RouteIndex> Router::acquire_index()
+{
+  // A change was flagged: build a new index. The flag is cleared under the
+  // mutex, so whoever saw it raised waits here for the new index.
+  if (remote_index_dirty.load(std::memory_order_acquire)) {
+    std::lock_guard<std::mutex> lock(index_mutex);
+    if (remote_index_dirty.exchange(false)) {
+      rebuild_remote_index();
+    }
   }
+
+  // Hot path: the thread already holds the current index. Two loads of
+  // read-mostly atomics and a move of a thread-local pointer.
+  auto & cache = index_cache;
+  if (cache.index && cache.version == remote_index_version.load(std::memory_order_acquire)) {
+    // Taken out of the cache while in use: a nested route_message() on this
+    // thread then fetches its own reference instead of sharing this one.
+    return std::static_pointer_cast<const RouteIndex>(std::move(cache.index));
+  }
+
+  std::lock_guard<std::mutex> lock(index_mutex);
+  if (!remote_index) {
+    remote_index = std::make_shared<RouteIndex>();
+  }
+  cache.version = remote_index_version.load(std::memory_order_relaxed);
+  return remote_index;
+}
+
+void Router::release_index(std::shared_ptr<const RouteIndex> && index)
+{
+  index_cache.index = std::move(index);
 }
 
 void Router::add_endpoint(
@@ -198,13 +232,11 @@ void Router::add_endpoint(
   ep->url = request->url;
 
   {
-    // Lock order: index_mutex -> mu (matches rebuild_remote_index).
-    std::unique_lock<std::shared_mutex> index_lock(index_mutex);
     unique_lock lock(mu);
     this->endpoints[id] = ep;
-    // New endpoint accepts broadcasts by default (Endpoint ctor seeded {0}).
-    remote_index[0x0000].push_back(RouteTarget(ep));
   }
+  // New endpoint accepts broadcasts by default (Endpoint ctor seeded {0}).
+  remote_index_dirty.store(true, std::memory_order_release);
   this->diagnostic_updater.add(
     ep->diag_name(),
     [ep](diagnostic_updater::DiagnosticStatusWrapper & stat) {
@@ -235,17 +267,16 @@ void Router::del_endpoint(
   if (request->id != 0) {
     RCLCPP_INFO(lg, "Requested to del endpoint id: %d", request->id);
     {
-      // Lock order: index_mutex -> mu (matches rebuild_remote_index). The
-      // endpoint must be dropped from the index before its SharedPtr is
-      // released so no route can dereference a dangling pointer.
-      std::unique_lock<std::shared_mutex> index_lock(index_mutex);
+      // The index holds its endpoints by SharedPtr, so a route in progress
+      // on another thread stays valid; it may still deliver to the endpoint,
+      // which is closed below and drops the message.
       unique_lock lock(mu);
       auto it = this->endpoints.find(request->id);
       if (it != this->endpoints.end() ) {
         endpoint_to_remove = it->second;
         endpoint_diag_name = it->second->diag_name();
         this->endpoints.erase(it);
-        this->remove_from_index(endpoint_to_remove);
+        remote_index_dirty.store(true, std::memory_order_release);
         response->successful = true;
       }
     }
@@ -260,8 +291,6 @@ void Router::del_endpoint(
     lg, "Requested to del endpoint type: %d url: %s", request->type,
     request->url.c_str());
   {
-    // Lock order: index_mutex -> mu (matches rebuild_remote_index).
-    std::unique_lock<std::shared_mutex> index_lock(index_mutex);
     unique_lock lock(mu);
     for (auto it = this->endpoints.cbegin(); it != this->endpoints.cend(); it++) {
       if (it->second->url == request->url &&
@@ -270,7 +299,7 @@ void Router::del_endpoint(
         endpoint_to_remove = it->second;
         endpoint_diag_name = it->second->diag_name();
         this->endpoints.erase(it);
-        this->remove_from_index(endpoint_to_remove);
+        remote_index_dirty.store(true, std::memory_order_release);
         response->successful = true;
         break;
       }
@@ -413,6 +442,8 @@ void Router::periodic_clear_stale_remote_addrs()
       // Step 2: re-initiate stale_addrs
       p->stale_addrs.clear();
       p->stale_addrs.insert(p->remote_addrs.begin(), p->remote_addrs.end());
+      // every source has to pass the locked update once again to clear its mark
+      p->invalidate_seen();
     }
 
     // Flag the reverse index for a rebuild only if the reachability set
@@ -461,6 +492,7 @@ void Endpoint::peer_closed(peer_t peer)
     auto of_peer = [peer](addr_t key) {return remote_peer(key) == peer;};
     changed = std::erase_if(this->remote_addrs, of_peer) > 0;
     std::erase_if(this->stale_addrs, of_peer);
+    this->invalidate_seen();
   }
 
   auto * nh = this->parent;
@@ -486,8 +518,19 @@ void Endpoint::recv_message(const mavlink_message_t * msg, const Framing framing
   // signature check: it says nothing reliable about its sender.
   // Address 0 is the broadcast, which every endpoint has as a whole already.
   const bool trusted = framing != Framing::bad_crc && framing != Framing::bad_signature;
-  if (trusted && msg->sysid != 0) {
+
+  // Hot path: this source was already recorded since the last change of the
+  // epoch, there is nothing to update. One slot per source, no lock.
+  // The epoch is read before the update and stored with it: an invalidation
+  // that runs in between makes the slot miss the next time.
+  const uint32_t epoch = this->seen_epoch.load(std::memory_order_acquire);
+  const uint64_t seen = (static_cast<uint64_t>(sysid_compid_addr) << 32) | epoch;
+  auto & slot = this->seen_cache[
+    (sysid_compid_addr ^ (sysid_compid_addr >> 8) ^ (sysid_compid_addr >> 16)) % SEEN_SLOTS];
+
+  if (trusted && msg->sysid != 0 && slot.load(std::memory_order_relaxed) != seen) {
     std::unique_lock<std::shared_mutex> lock(this->remote_addrs_mutex);
+    slot.store(seen, std::memory_order_relaxed);
 
     // save source addr to remote_addrs
     new_sysid_addr = this->remote_addrs.emplace(sysid_addr).second;

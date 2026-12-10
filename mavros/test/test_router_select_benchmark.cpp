@@ -109,7 +109,7 @@ public:
   void TearDown(const benchmark::State &) override
   {
     router_->endpoints.clear();
-    router_->remote_index.clear();
+    router_->reset_index();
     fcu_.reset();
     gcs_.clear();
     router_.reset();

@@ -131,13 +131,13 @@ public:
     router->startup_delay_timer->cancel();
     ep->parent = router.get();
     router->endpoints[1] = ep;
-    router->remote_index[0] = {ep};
+    router->reset_index();
   }
 
   void clear_lifetime_endpoints(Router::SharedPtr router)
   {
     router->endpoints.clear();
-    router->remote_index.clear();
+    router->reset_index();
   }
 
   Router::SharedPtr create_node()
