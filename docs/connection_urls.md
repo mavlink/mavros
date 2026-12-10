@@ -148,12 +148,16 @@ never the certificate or key itself: the URL shows up in parameters and logs.
 |----------|------------------|----------------|
 | `cert`   | certificate chain, PEM. Required | client certificate, if the server asks for one |
 | `key`    | private key for `cert`, PEM. Required | private key for `cert` |
-| `ca`     | if set, clients must present a certificate signed by this CA | CA to verify the server with. Default: the system trust store |
-| `verify` | - | `peer` (default) verifies the server certificate and host name. `none` turns that off and logs a warning |
+| `ca`     | CA that client certificates are checked against, used with `verify=peer` | CA to verify the server with. Default: the system trust store. For a self-signed server certificate, that certificate itself |
+| `verify` | `none` (default): clients are not asked for a certificate. `peer`: a client must present one signed by `ca` (mutual TLS) | `peer` (default) verifies the server certificate and host name. `none` turns that off and logs a warning |
 
 ```
 wss://gcs.example.org:5770/mavlink?ca=/etc/mavros/ca.pem
 wss://192.168.1.10:5770/?verify=none
+
+# mutual TLS
+wss-l://0.0.0.0:5770/?cert=server.pem&key=server.key&ca=clients-ca.pem&verify=peer
+wss://gcs.example.org:5770/?ca=server-ca.pem&cert=client.pem&key=client.key
 ```
 
 TLS needs libmavconn built with OpenSSL. Without it a `wss` URL is rejected

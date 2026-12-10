@@ -582,10 +582,14 @@ static TCPOptions url_parse_tcp_options(
     take("ca", options.tls_ca);
     take("verify", verify);
 
-    if (verify == "none") {
-      options.tls_verify = false;
-    } else if (!verify.empty() && verify != "peer") {
+    if (!verify.empty() && verify != "peer" && verify != "none") {
       throw DeviceError("url", "verify= should be 'peer' or 'none'");
+    }
+    if (server) {
+      // asking clients for a certificate is a choice of its own, ca= does not imply it
+      options.tls_verify_client = verify == "peer";
+    } else {
+      options.tls_verify = verify != "none";
     }
   }
 

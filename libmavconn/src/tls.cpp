@@ -78,11 +78,20 @@ std::shared_ptr<TlsContext> make_tls_context(bool server, const TlsConfig & conf
         throw DeviceError("tls", "server needs cert= and key=");
       }
 
-      // A CA on the server side turns on client certificates.
-      if (!config.ca.empty()) {
+      // Client certificates are asked for only on request (verify=peer),
+      // a CA alone does not turn that on.
+      if (config.verify_client) {
+        if (config.ca.empty()) {
+          throw DeviceError("tls", "verify=peer on a server needs ca=");
+        }
         ctx.load_verify_file(config.ca);
         ctx.set_verify_mode(ssl::verify_peer | ssl::verify_fail_if_no_peer_cert);
       } else {
+        if (!config.ca.empty()) {
+          CONSOLE_BRIDGE_logWarn(
+            PFX "ca= is not used by a server without verify=peer, "
+            "clients are not asked for a certificate");
+        }
         ctx.set_verify_mode(ssl::verify_none);
       }
     } else {

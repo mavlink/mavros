@@ -55,6 +55,7 @@ struct TlsConfig
   std::string key;        //!< private key, PEM
   std::string ca;         //!< CA bundle to verify the other side with, PEM
   bool verify {true};     //!< client: verify the server certificate
+  bool verify_client {false};  //!< server: require a client certificate signed by ca
 };
 
 class TlsContext;

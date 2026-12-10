@@ -85,6 +85,7 @@ static detail::TlsConfig tls_config(const TCPOptions & options)
   cfg.key = options.tls_key;
   cfg.ca = options.tls_ca;
   cfg.verify = options.tls_verify;
+  cfg.verify_client = options.tls_verify_client;
   return cfg;
 }
 

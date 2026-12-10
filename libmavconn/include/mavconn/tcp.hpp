@@ -72,6 +72,8 @@ struct TCPOptions
   std::string tls_ca {};
   //! Client: verify the server certificate and host name.
   bool tls_verify {true};
+  //! Server: clients must present a certificate signed by tls_ca.
+  bool tls_verify_client {false};
 
   //! Server: connections above that number are closed right after accept.
   size_t max_peers {DEFAULT_MAX_PEERS};

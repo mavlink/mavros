@@ -1619,8 +1619,8 @@ TEST(WSS, link_echo_and_verification)
   server->close();
 }
 
-// Mutual TLS: with ca= the server lets in only clients that hold a
-// certificate signed by that CA.
+// Mutual TLS: with verify=peer the server lets in only clients that hold a
+// certificate signed by its ca=. A CA alone does not ask for one.
 TEST(WSS, server_requires_client_certificate)
 {
   if (!detail::tls_supported()) {
@@ -1632,8 +1632,25 @@ TEST(WSS, server_requires_client_certificate)
   std::atomic<int> server_rx {0};
 
   auto server = MAVConnInterface::open_url_no_connect(
-    "wss-l://127.0.0.1:57626/?cert=" + tc.cert + "&key=" + tc.key + "&ca=" + tc.cert);
+    "wss-l://127.0.0.1:57626/?cert=" + tc.cert + "&key=" + tc.key + "&ca=" + tc.cert +
+    "&verify=peer");
   server->connect([&](const mavlink_message_t *, const Framing) {server_rx++;});
+
+  // the same without verify=peer: anybody may connect
+  auto open_server = MAVConnInterface::open_url_no_connect(
+    "wss-l://127.0.0.1:57627/?cert=" + tc.cert + "&key=" + tc.key + "&ca=" + tc.cert);
+  open_server->connect(MAVConnInterface::ReceivedCb());
+  auto guest = MAVConnInterface::open_url_no_connect("wss://localhost:57627/?ca=" + tc.cert);
+  guest->connect(MAVConnInterface::ReceivedCb());
+  EXPECT_TRUE(wait_until([&]() {return guest->is_connected();}, std::chrono::seconds(5)));
+  guest->close();
+  open_server->close();
+
+  MAVConnInterface::Ptr bad;
+  EXPECT_THROW(
+    bad = MAVConnInterface::open_url_no_connect(
+      "wss-l://127.0.0.1:57628/?cert=" + tc.cert + "&key=" + tc.key + "&verify=peer"),
+    DeviceError);
 
   // no certificate
   auto anonymous = MAVConnInterface::open_url_no_connect("wss://localhost:57626/?ca=" + tc.cert);
