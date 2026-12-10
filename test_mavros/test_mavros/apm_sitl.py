@@ -115,12 +115,18 @@ def _fetch_one(pin: Pinned, directory: pathlib.Path) -> pathlib.Path:
             return target
         target.unlink()
 
+    if not pin.url.startswith('https://'):
+        raise SitlError(f'{pin.url}: only https downloads are allowed')
+
     directory.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=directory, prefix=pin.name + '.')
     tmp = pathlib.Path(tmp_name)
     try:
         with os.fdopen(fd, 'wb') as out:
             request = urllib.request.Request(pin.url, headers={'User-Agent': 'mavros-test'})
+            # The URL is one of the constants above, https only, and the content is
+            # checked against its pinned digest below.
+            # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
             with urllib.request.urlopen(request, timeout=60) as response:
                 for chunk in iter(lambda: response.read(1 << 20), b''):
                     out.write(chunk)
