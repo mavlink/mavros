@@ -255,6 +255,11 @@ public:
     p->plugin_route(msg, framing);
   }
 
+  void recv_message(MockUAS::SharedPtr p, mavros_msgs::msg::Mavlink::UniquePtr rmsg)
+  {
+    p->recv_message(std::move(rmsg));
+  }
+
   mavlink_message_t convert_message(const mavlink::Message & msg, const uint16_t source = 0x0101)
   {
     mavlink_message_t ret;
@@ -389,6 +394,73 @@ TEST_F(TestUAS, add_plugin__route_message__filter)
   testing::Mock::VerifyAndClearExpectations(&(*uas));
   testing::Mock::VerifyAndClearExpectations(&(*plugin1));
   testing::Mock::VerifyAndClearExpectations(&(*plugin2));
+}
+
+// A handler that throws must not escape plugin_route (that would terminate the
+// node) and must not stop later handlers of the same message.
+TEST_F(TestUAS, route_message__handler_exception_is_contained)
+{
+  auto uas = create_node();
+  auto plugin1 = std::make_shared<MockPlugin>(uas);
+  auto subs1 = plugin1->rawsubs();
+  auto plugin2 = std::make_shared<MockPlugin>(uas);
+  auto subs2 = plugin2->rawsubs();
+
+  testing::Mock::AllowLeak(&(*uas));
+  testing::Mock::AllowLeak(&(*plugin1));
+  testing::Mock::AllowLeak(&(*plugin2));
+
+  mavlink::common::msg::STATUSTEXT stxt{};
+  auto m_stxt = convert_message(stxt, 0x0000);
+
+  EXPECT_CALL(*uas, create_plugin_instance("test1")).WillRepeatedly(Return(plugin1));
+  EXPECT_CALL(*uas, create_plugin_instance("test2")).WillRepeatedly(Return(plugin2));
+  EXPECT_CALL(*plugin1, get_subscriptions()).WillRepeatedly(Return(subs1));
+  EXPECT_CALL(*plugin2, get_subscriptions()).WillRepeatedly(Return(subs2));
+
+  add_plugin(uas, "test1");
+  add_plugin(uas, "test2");
+
+  EXPECT_CALL(*plugin1, handle_statustext_raw)
+  .WillOnce(testing::Throw(std::runtime_error("bad field")))
+  .WillOnce(testing::Throw(42));
+  EXPECT_CALL(*plugin2, handle_statustext_raw).Times(2);
+
+  EXPECT_NO_THROW(plugin_route(uas, &m_stxt, Framing::ok));
+  EXPECT_NO_THROW(plugin_route(uas, &m_stxt, Framing::ok));
+
+  testing::Mock::VerifyAndClearExpectations(&(*uas));
+  testing::Mock::VerifyAndClearExpectations(&(*plugin1));
+  testing::Mock::VerifyAndClearExpectations(&(*plugin2));
+}
+
+// A Mavlink message that cannot be converted (signature that is neither empty
+// nor a full block) is dropped without reaching any handler and without throwing.
+TEST_F(TestUAS, recv_message__malformed_is_dropped)
+{
+  auto uas = create_node();
+  auto plugin1 = std::make_shared<MockPlugin>(uas);
+  auto subs1 = plugin1->rawsubs();
+
+  testing::Mock::AllowLeak(&(*uas));
+  testing::Mock::AllowLeak(&(*plugin1));
+
+  EXPECT_CALL(*uas, create_plugin_instance("test1")).WillRepeatedly(Return(plugin1));
+  EXPECT_CALL(*plugin1, get_subscriptions()).WillRepeatedly(Return(subs1));
+
+  add_plugin(uas, "test1");
+
+  EXPECT_CALL(*plugin1, handle_statustext_raw).Times(0);
+
+  auto rmsg = std::make_unique<mavros_msgs::msg::Mavlink>();
+  rmsg->framing_status = mavros_msgs::msg::Mavlink::FRAMING_OK;
+  rmsg->msgid = mavlink::common::msg::STATUSTEXT::MSG_ID;
+  rmsg->signature.resize(5);
+
+  EXPECT_NO_THROW(recv_message(uas, std::move(rmsg)));
+
+  testing::Mock::VerifyAndClearExpectations(&(*uas));
+  testing::Mock::VerifyAndClearExpectations(&(*plugin1));
 }
 
 // UAS::is_addressed_to_us: target ids are ours or broadcast (0).
