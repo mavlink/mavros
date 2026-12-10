@@ -182,13 +182,43 @@ public:
     const mavlink_message_t * msg, const Framing framing = Framing::ok,
     peer_t peer = 0);
 
+  /**
+   * The object send_message_via() sends through (the link, the publisher).
+   *
+   * It is taken when the route index is built and travels with the index, so
+   * that the routing threads never read the endpoint's own pointer, which
+   * open() and close() change on another thread. A change of it has to be
+   * followed by routes_changed().
+   */
+  virtual std::shared_ptr<void> tx_handle()
+  {
+    return nullptr;
+  }
+
+  //! send_message() for the router, with the handle from the route index.
+  virtual void send_message_via(
+    const std::shared_ptr<void> & handle [[maybe_unused]],
+    const mavlink_message_t * msg, const Framing framing,
+    const std::string & from_frame_id, peer_t peer)
+  {
+    send_message(msg, framing, from_frame_id, peer);
+  }
+
   //! A peer is gone: forget what was heard from it.
   void peer_closed(peer_t peer);
+  //! The link was closed or opened anew: peer ids of the old one mean nothing now.
+  void forget_peers();
   //! Called after each stale address sweep, to let go of peers nobody talks through.
   virtual void drop_idle_peers() {}
 
   virtual std::string diag_name();
   virtual void diag_run(diagnostic_updater::DiagnosticStatusWrapper & stat) = 0;
+
+protected:
+  //! Guards the pointer behind tx_handle().
+  std::mutex tx_mutex;
+  //! Tell the router to build the route index anew.
+  void routes_changed();
 
 private:
   std::string frame_id_str_;
@@ -226,6 +256,7 @@ struct RouteTarget
 
   Endpoint::SharedPtr ep;
   peer_t peer {0};
+  std::shared_ptr<void> tx;   //!< ep->tx_handle() at the time the index was built
 };
 
 class Router : public rclcpp::Node
@@ -286,13 +317,23 @@ public:
     stale_desc.description =
       "Period of the stale remote address sweep, seconds. A remote silent for "
       "one to two periods is forgotten, a learned UDP peer with no remotes "
-      "left is dropped two periods later";
+      "left is dropped at the sweep after that";
     stale_desc.read_only = true;
     const double stale_period = std::max(
       1.0, this->declare_parameter<double>("stale_remote_period", 60.0, stale_desc));
     stale_addrs_timer = this->create_wall_timer(
       std::chrono::duration<double>(stale_period),
       [this]() {this->periodic_clear_stale_remote_addrs();});
+
+    // A peer tells us which systems and components are behind it, and may
+    // tell anything. That bounds what one of them can make the router keep.
+    rcl_interfaces::msg::ParameterDescriptor remotes_desc;
+    remotes_desc.description =
+      "Limit of remote addresses (systems and their components) learned from "
+      "one peer of an endpoint. Further ones are routed, but not learned";
+    remotes_desc.read_only = true;
+    max_remotes_per_peer = static_cast<size_t>(std::max<int64_t>(
+        2, this->declare_parameter<int64_t>("max_remotes_per_peer", 1024, remotes_desc)));
 
     diagnostic_updater.setHardwareID("none");  // NOTE: router connects several hardwares
     diagnostic_updater.add("MAVROS Router", this, &Router::diag_run);
@@ -377,15 +418,20 @@ private:
   // learned or forgotten) only raises remote_index_dirty; the next routed
   // message builds a new index and publishes it under a new version.
   // A routing thread keeps its own reference to the index it last used and
-  // compares versions, so routing a message takes no lock and writes no
-  // shared memory besides the counters.
+  // compares versions, so routing a message takes no shared lock and writes
+  // no shared memory besides the counters. When an index is replaced, the
+  // references of all threads to the old one are dropped.
   using RouteIndex = std::unordered_map<addr_t, std::vector<RouteTarget>>;
   std::mutex index_mutex;                           // guards remote_index
   std::shared_ptr<const RouteIndex> remote_index;   // the published index
   std::atomic<uint64_t> remote_index_version{0};    // unique over all routers
   std::atomic<bool> remote_index_dirty{true};
 
-  std::atomic<size_t> stat_msg_routed;      //!< amount of messages came to route_messages()
+  size_t max_remotes_per_peer {1024};
+
+  // Written for every message, by every routing thread: kept off the cache
+  // line of the index version and flag above, which the same threads only read.
+  alignas(64) std::atomic<size_t> stat_msg_routed;  //!< amount of messages came to route_messages()
   std::atomic<size_t> stat_msg_sent;        //!< amount of messages sent
   std::atomic<size_t> stat_msg_dropped;     //!< amount of messages dropped
 
@@ -412,9 +458,10 @@ private:
   void rebuild_remote_index();
   // Publish an empty index; the next routed message builds a real one.
   void reset_index();
-  // The index to route with, from the thread's cache when it is current.
-  std::shared_ptr<const RouteIndex> acquire_index();
-  void release_index(std::shared_ptr<const RouteIndex> && index);
+  // The index to route with and its version, from the thread's cache when
+  // it is current. release_index() gives both back to the cache.
+  std::shared_ptr<const RouteIndex> acquire_index(uint64_t & version);
+  void release_index(std::shared_ptr<const RouteIndex> && index, uint64_t version);
 
   std::once_flag param_init_flag;
   void param_init()
@@ -463,11 +510,27 @@ public:
     close();
   }
 
-  mavconn::MAVConnInterface::Ptr link;       // connection
+  mavconn::MAVConnInterface::Ptr link;       // connection, guarded by tx_mutex
   size_t stat_last_drop_count;
   std::set<peer_t> idle_peers;               // peers without remotes at the last sweep
 
   void drop_idle_peers() override;
+
+  mavconn::MAVConnInterface::Ptr get_link()
+  {
+    std::lock_guard<std::mutex> lock(tx_mutex);
+    return link;
+  }
+
+  std::shared_ptr<void> tx_handle() override
+  {
+    return get_link();
+  }
+
+  void send_message_via(
+    const std::shared_ptr<void> & handle,
+    const mavlink_message_t * msg, const Framing framing,
+    const std::string & from_frame_id, peer_t peer) override;
 
   bool is_open() override;
   std::pair<bool, std::string> open() override;
@@ -503,6 +566,17 @@ public:
   rclcpp::Subscription<mavros_msgs::msg::Mavlink>::SharedPtr sink;       // UAS -> FCU
   rclcpp::Publisher<mavros_msgs::msg::Mavlink>::SharedPtr source;        // FCU -> UAS
 
+  std::shared_ptr<void> tx_handle() override
+  {
+    std::lock_guard<std::mutex> lock(tx_mutex);
+    return source;
+  }
+
+  void send_message_via(
+    const std::shared_ptr<void> & handle,
+    const mavlink_message_t * msg, const Framing framing,
+    const std::string & from_frame_id, peer_t peer) override;
+
   bool is_open() override;
   std::pair<bool, std::string> open() override;
   void close() override;
@@ -515,6 +589,9 @@ public:
 
 private:
   void ros_recv_message(mavros_msgs::msg::Mavlink::UniquePtr rmsg);
+  void publish(
+    rclcpp::Publisher<mavros_msgs::msg::Mavlink> * pub,
+    const mavlink_message_t * msg, const Framing framing, const std::string & from_frame_id);
 };
 
 }   // namespace router

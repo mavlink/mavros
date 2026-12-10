@@ -13,12 +13,12 @@
 
 #include <algorithm>
 #include <memory>
+#include <thread>
 #include <vector>
 #include <string>
 #include <set>
 #include <utility>
 
-#include "mavconn/inline_vector.hpp"
 #include "mavros/mavros_router.hpp"
 #include "rcpputils/asserts.hpp"
 
@@ -27,16 +27,6 @@ using rclcpp::QoS;
 
 using unique_lock = std::unique_lock<std::shared_mutex>;
 using shared_lock = std::shared_lock<std::shared_mutex>;
-
-namespace
-{
-// Routing targets are bounded by the endpoint count (>> the MAVLink 255-system
-// limit), and typically there are only a few, so an inline buffer avoids a heap
-// allocation per routed message.
-constexpr size_t kMaxRoutingTargets = 32;
-using TargetList = mavconn::utils::InlineVector<
-  mavros::router::RouteTarget, kMaxRoutingTargets>;
-}   // namespace
 
 std::atomic<id_t> Router::id_counter {1000};
 
@@ -63,18 +53,21 @@ void Router::route_message(
     }
   }
 
-  // Targeted matches win over broadcast; if an addressed message matched
-  // nothing, fall back to the broadcast set.
   // The index is immutable and stays borrowed for the duration of the call,
-  // which also keeps the endpoints in it alive.
-  auto index = acquire_index();
+  // which also keeps the endpoints in it, and what they send through, alive.
+  uint64_t index_version = 0;
+  auto index = acquire_index(index_version);
 
+  // matched: the address is known somewhere, even if only on endpoints this
+  // message must not go to (its source, or one of the same type).
+  bool matched = false;
   auto send_to = [&](addr_t addr) -> size_t {
       auto it = index->find(addr);
-      if (it == index->end()) {
+      if (it == index->end() || it->second.empty()) {
         return 0;
       }
 
+      matched = true;
       size_t cnt = 0;
       for (const auto & dest : it->second) {
         if (src->id == dest.ep->id) {
@@ -83,24 +76,33 @@ void Router::route_message(
         if (src->link_type == dest.ep->link_type) {
           continue;     // drop messages between same type FCU/GCS/UAS
         }
-        dest.ep->send_message(msg, framing, src->frame_id(), dest.peer);
+        dest.ep->send_message_via(dest.tx, msg, framing, src->frame_id(), dest.peer);
         cnt++;
       }
       return cnt;
     };
 
-  bool targeted_hit = false;
+  // As the MAVLink routing rules have it:
+  // - no target system: broadcast, to everyone;
+  // - target system and component: to where that component was heard, or,
+  //   if it was heard nowhere, to where the system was;
+  // - target system only: to where the system was heard;
+  // - a system nobody heard of: nowhere. A targeted message is only sent to a
+  //   known destination.
   size_t sent_cnt = 0;
-  if (target_addr != 0x0000) {
-    sent_cnt = send_to(target_addr);
-    targeted_hit = sent_cnt > 0;
-  }
-  if (sent_cnt == 0) {
-    // broadcast, or a targeted message that matched nothing
+  const addr_t target_system = target_addr & 0xff00;
+  if (target_system == 0) {
     sent_cnt = send_to(0x0000);
+  } else {
+    if ((target_addr & 0x00ff) != 0) {
+      sent_cnt = send_to(target_addr);
+    }
+    if (!matched) {
+      sent_cnt = send_to(target_system);
+    }
   }
 
-  release_index(std::move(index));
+  release_index(std::move(index), index_version);
 
   // update stats
   if (sent_cnt != 0) {
@@ -108,17 +110,16 @@ void Router::route_message(
   } else {
     this->stat_msg_dropped.fetch_add(1, std::memory_order_relaxed);
 
-    auto lg = get_logger();
-    auto clock = get_clock();
+    // Known, but only where this message does not go: nothing to report.
+    if (!matched) {
+      auto lg = get_logger();
+      auto clock = get_clock();
 
-    // The effective routing target: targeted on hit, broadcast on fallback.
-    const addr_t log_addr = targeted_hit ? target_addr : 0x0000;
-
-    RCLCPP_WARN_THROTTLE(
-      lg,
-      *clock, 10000, "Message dropped: msgid: %d, source: %d.%d, target: %d.%d", msg->msgid,
-      msg->sysid, msg->compid, log_addr >> 8,
-      log_addr & 0xff);
+      RCLCPP_WARN_THROTTLE(
+        lg, *clock, 10000,
+        "Message dropped, no route: msgid: %d, source: %d.%d, target: %d.%d", msg->msgid,
+        msg->sysid, msg->compid, target_addr >> 8, target_addr & 0xff);
+    }
   }
 }
 
@@ -128,11 +129,87 @@ namespace
 // is never taken for the one of another Router.
 std::atomic<uint64_t> index_version_counter {0};
 
+/**
+ * The route index a thread used last.
+ *
+ * It belongs to its thread, with one exception: when an index is replaced,
+ * the references to the old one are taken away from all threads, so that
+ * what it holds (closed links, publishers of a destroyed node) does not
+ * stay alive in a thread that routes nothing for a while. For that the
+ * caches are registered, and each has a flag that is held for the few
+ * instructions that touch it. The flag is on the thread's own cache line and
+ * is never contended on the routing path.
+ */
 struct IndexCache
 {
+  std::atomic<bool> busy {false};
   uint64_t version {0};
   std::shared_ptr<const void> index;
+
+  IndexCache();
+  ~IndexCache();
+
+  void lock()
+  {
+    while (busy.exchange(true, std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+  }
+
+  void unlock()
+  {
+    busy.store(false, std::memory_order_release);
+  }
 };
+
+struct CacheRegistry
+{
+  std::mutex mutex;
+  std::vector<IndexCache *> caches;
+};
+
+CacheRegistry & cache_registry()
+{
+  // never destroyed: threads may end after the static destructors ran
+  static auto * registry = new CacheRegistry();
+  return *registry;
+}
+
+IndexCache::IndexCache()
+{
+  auto & registry = cache_registry();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  registry.caches.push_back(this);
+}
+
+IndexCache::~IndexCache()
+{
+  auto & registry = cache_registry();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  std::erase(registry.caches, this);
+}
+
+//! Take the references to that version of an index away from all threads.
+void purge_cached_index(uint64_t version)
+{
+  if (version == 0) {
+    return;
+  }
+
+  std::vector<std::shared_ptr<const void>> released;
+  {
+    auto & registry = cache_registry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    for (auto * cache : registry.caches) {
+      std::lock_guard<IndexCache> cache_lock(*cache);
+      if (cache->version == version && cache->index) {
+        released.push_back(std::move(cache->index));
+        cache->version = 0;
+      }
+    }
+  }
+  // what the index held is destroyed here, outside of the locks
+}
 
 thread_local IndexCache index_cache;
 }  // namespace
@@ -147,27 +224,34 @@ void Router::rebuild_remote_index()
     std::shared_lock lock(mu);
     for (const auto & kv : endpoints) {
       const auto & ep = kv.second;
+      const auto tx = ep->tx_handle();
       std::shared_lock ep_lock(ep->remote_addrs_mutex);
       for (addr_t key : ep->remote_addrs) {
-        (*index)[remote_addr(key)].push_back(RouteTarget(ep, remote_peer(key)));
+        RouteTarget target(ep, remote_peer(key));
+        target.tx = tx;
+        (*index)[remote_addr(key)].push_back(std::move(target));
       }
     }
   }
 
+  const uint64_t old_version = remote_index_version.load(std::memory_order_relaxed);
   remote_index = std::move(index);
   remote_index_version.store(++index_version_counter, std::memory_order_release);
+  purge_cached_index(old_version);
 }
 
 void Router::reset_index()
 {
   std::lock_guard<std::mutex> lock(index_mutex);
 
+  const uint64_t old_version = remote_index_version.load(std::memory_order_relaxed);
   remote_index = std::make_shared<RouteIndex>();
   remote_index_version.store(++index_version_counter, std::memory_order_release);
   remote_index_dirty.store(true, std::memory_order_release);
+  purge_cached_index(old_version);
 }
 
-std::shared_ptr<const Router::RouteIndex> Router::acquire_index()
+std::shared_ptr<const Router::RouteIndex> Router::acquire_index(uint64_t & version)
 {
   // A change was flagged: build a new index. The flag is cleared under the
   // mutex, so whoever saw it raised waits here for the new index.
@@ -179,25 +263,39 @@ std::shared_ptr<const Router::RouteIndex> Router::acquire_index()
   }
 
   // Hot path: the thread already holds the current index. Two loads of
-  // read-mostly atomics and a move of a thread-local pointer.
-  auto & cache = index_cache;
-  if (cache.index && cache.version == remote_index_version.load(std::memory_order_acquire)) {
-    // Taken out of the cache while in use: a nested route_message() on this
-    // thread then fetches its own reference instead of sharing this one.
-    return std::static_pointer_cast<const RouteIndex>(std::move(cache.index));
+  // read-mostly atomics, the thread's own flag, and a move of a pointer.
+  {
+    auto & cache = index_cache;
+    std::lock_guard<IndexCache> cache_lock(cache);
+    if (cache.index && cache.version == remote_index_version.load(std::memory_order_acquire)) {
+      // Taken out of the cache while in use: a nested route_message() on this
+      // thread then fetches its own reference instead of sharing this one.
+      version = cache.version;
+      return std::static_pointer_cast<const RouteIndex>(std::move(cache.index));
+    }
   }
 
+  // not under the cache flag: purge_cached_index() takes them the other way round
   std::lock_guard<std::mutex> lock(index_mutex);
   if (!remote_index) {
     remote_index = std::make_shared<RouteIndex>();
   }
-  cache.version = remote_index_version.load(std::memory_order_relaxed);
+  version = remote_index_version.load(std::memory_order_relaxed);
   return remote_index;
 }
 
-void Router::release_index(std::shared_ptr<const RouteIndex> && index)
+void Router::release_index(std::shared_ptr<const RouteIndex> && index, uint64_t version)
 {
-  index_cache.index = std::move(index);
+  // Replaced meanwhile: not worth keeping, and must not outlive its purge.
+  if (version != remote_index_version.load(std::memory_order_acquire)) {
+    return;
+  }
+
+  // Index and version go back together.
+  auto & cache = index_cache;
+  std::lock_guard<IndexCache> cache_lock(cache);
+  cache.version = version;
+  cache.index = std::move(index);
 }
 
 void Router::add_endpoint(
@@ -477,6 +575,27 @@ void Router::diag_run(diagnostic_updater::DiagnosticStatusWrapper & stat)
   }
 }
 
+void Endpoint::routes_changed()
+{
+  if (auto * nh = this->parent) {
+    nh->remote_index_dirty.store(true, std::memory_order_release);
+  }
+}
+
+void Endpoint::forget_peers()
+{
+  {
+    std::unique_lock<std::shared_mutex> lock(this->remote_addrs_mutex);
+
+    auto of_a_peer = [](addr_t key) {return remote_peer(key) != 0;};
+    std::erase_if(this->remote_addrs, of_a_peer);
+    std::erase_if(this->stale_addrs, of_a_peer);
+    this->invalidate_seen();
+  }
+
+  routes_changed();
+}
+
 void Endpoint::peer_closed(peer_t peer)
 {
   if (peer == 0) {
@@ -528,7 +647,27 @@ void Endpoint::recv_message(const mavlink_message_t * msg, const Framing framing
   auto & slot = this->seen_cache[
     (sysid_compid_addr ^ (sysid_compid_addr >> 8) ^ (sysid_compid_addr >> 16)) % SEEN_SLOTS];
 
+  auto * nh = this->parent;
+  bool over_limit = false;
+
   if (trusted && msg->sysid != 0 && slot.load(std::memory_order_relaxed) != seen) {
+    std::unique_lock<std::shared_mutex> lock(this->remote_addrs_mutex);
+
+    // A source not known yet: the peer may have as many as the limit allows.
+    // The keys of one peer are next to each other in the set.
+    if (nh && this->remote_addrs.count(sysid_compid_addr) == 0) {
+      const auto first = this->remote_addrs.lower_bound(remote_key(peer, 0x0000));
+      const auto last = this->remote_addrs.upper_bound(remote_key(peer, 0xffff));
+      over_limit = static_cast<size_t>(std::distance(first, last)) + 2 > nh->max_remotes_per_peer;
+    }
+  }
+
+  if (over_limit) {
+    RCLCPP_WARN_THROTTLE(
+      nh->get_logger(), *nh->get_clock(), 10000,
+      "link[%d] peer %u has too many remote addresses (max_remotes_per_peer), "
+      "%d.%d is not learned", this->id, peer, msg->sysid, msg->compid);
+  } else if (trusted && msg->sysid != 0 && slot.load(std::memory_order_relaxed) != seen) {
     std::unique_lock<std::shared_mutex> lock(this->remote_addrs_mutex);
     slot.store(seen, std::memory_order_relaxed);
 
@@ -541,7 +680,6 @@ void Endpoint::recv_message(const mavlink_message_t * msg, const Framing framing
     this->stale_addrs.erase(sysid_compid_addr);
   }
 
-  auto * nh = this->parent;
   if (!nh) {
     return;
   }
@@ -571,11 +709,8 @@ std::string Endpoint::diag_name()
 
 bool MAVConnEndpoint::is_open()
 {
-  if (!this->link) {
-    return false;
-  }
-
-  return this->link->is_open();
+  auto link_ = get_link();
+  return link_ && link_->is_open();
 }
 
 std::pair<bool, std::string> MAVConnEndpoint::open()
@@ -613,7 +748,13 @@ std::pair<bool, std::string> MAVConnEndpoint::open()
     // TODO(vooon): message signing?
 
     this->idle_peers.clear();
-    this->link = new_link;
+    // peer ids start over with the new link
+    this->forget_peers();
+    {
+      std::lock_guard<std::mutex> lock(tx_mutex);
+      this->link = new_link;
+    }
+    this->routes_changed();
     new_link->connect(mavconn::MAVConnInterface::ReceivedCb());
   } catch (mavconn::DeviceError & ex) {
     return {false, ex.what()};
@@ -624,12 +765,19 @@ std::pair<bool, std::string> MAVConnEndpoint::open()
 
 void MAVConnEndpoint::close()
 {
-  if (!this->link) {
+  mavconn::MAVConnInterface::Ptr old;
+  {
+    std::lock_guard<std::mutex> lock(tx_mutex);
+    old.swap(this->link);
+  }
+  if (!old) {
     return;
   }
 
-  this->link->close();
-  this->link.reset();
+  // The link is closed here. Its memory goes when the last route index that
+  // refers to it does, which is the next message of each routing thread.
+  old->close();
+  this->forget_peers();
 }
 
 void MAVConnEndpoint::send_message(
@@ -638,16 +786,25 @@ void MAVConnEndpoint::send_message(
 {
   (void)framing;
 
-  if (!this->link) {
-    return;
+  if (auto link_ = get_link()) {
+    link_->send_message_to_ignore_drop(peer, msg);
   }
+}
 
-  this->link->send_message_to_ignore_drop(peer, msg);
+void MAVConnEndpoint::send_message_via(
+  const std::shared_ptr<void> & handle,
+  const mavlink_message_t * msg, const Framing framing [[maybe_unused]],
+  const std::string & from_frame_id [[maybe_unused]], peer_t peer)
+{
+  // the handle is the link as tx_handle() gave it; none if it was closed then
+  if (auto * link_ = static_cast<mavconn::MAVConnInterface *>(handle.get())) {
+    link_->send_message_to_ignore_drop(peer, msg);
+  }
 }
 
 void MAVConnEndpoint::drop_idle_peers()
 {
-  auto link_ = this->link;
+  auto link_ = get_link();
   if (!link_) {
     return;
   }
@@ -685,7 +842,7 @@ void MAVConnEndpoint::drop_idle_peers()
 
 void MAVConnEndpoint::diag_run(diagnostic_updater::DiagnosticStatusWrapper & stat)
 {
-  auto link_ = this->link;
+  auto link_ = get_link();
   if (!link_) {
     stat.summary(2, "closed");
     return;
@@ -749,6 +906,7 @@ void MAVConnEndpoint::diag_run(diagnostic_updater::DiagnosticStatusWrapper & sta
 
 bool ROSEndpoint::is_open()
 {
+  std::lock_guard<std::mutex> lock(tx_mutex);
   return this->source && this->sink;
 }
 
@@ -762,14 +920,21 @@ std::pair<bool, std::string> ROSEndpoint::open()
   try {
     auto qos = QoS(
       1000).best_effort().durability_volatile();
-    this->source =
+    auto new_source =
       nh->create_publisher<mavros_msgs::msg::Mavlink>(
       utils::format(
         "%s/%s", this->url.c_str(),
         "mavlink_source"), qos);
-    this->sink = nh->create_subscription<mavros_msgs::msg::Mavlink>(
+    auto new_sink = nh->create_subscription<mavros_msgs::msg::Mavlink>(
       utils::format("%s/%s", this->url.c_str(), "mavlink_sink"), qos,
       std::bind(&ROSEndpoint::ros_recv_message, this, std::placeholders::_1));
+
+    {
+      std::lock_guard<std::mutex> lock(tx_mutex);
+      this->source = new_source;
+      this->sink = new_sink;
+    }
+    this->routes_changed();
   } catch (rclcpp::exceptions::InvalidTopicNameError & ex) {
     return {false, ex.what()};
   }
@@ -779,23 +944,45 @@ std::pair<bool, std::string> ROSEndpoint::open()
 
 void ROSEndpoint::close()
 {
-  this->source.reset();
-  this->sink.reset();
+  {
+    std::lock_guard<std::mutex> lock(tx_mutex);
+    this->source.reset();
+    this->sink.reset();
+  }
+  this->routes_changed();
 }
 
 void ROSEndpoint::send_message(
   const mavlink_message_t * msg, const Framing framing,
   const std::string & from_frame_id, peer_t peer [[maybe_unused]])
 {
+  decltype(source) pub;
+  {
+    std::lock_guard<std::mutex> lock(tx_mutex);
+    pub = this->source;
+  }
+  publish(pub.get(), msg, framing, from_frame_id);
+}
+
+void ROSEndpoint::send_message_via(
+  const std::shared_ptr<void> & handle,
+  const mavlink_message_t * msg, const Framing framing,
+  const std::string & from_frame_id, peer_t peer [[maybe_unused]])
+{
+  // the handle is the publisher as tx_handle() gave it
+  publish(
+    static_cast<rclcpp::Publisher<mavros_msgs::msg::Mavlink> *>(handle.get()),
+    msg, framing, from_frame_id);
+}
+
+void ROSEndpoint::publish(
+  rclcpp::Publisher<mavros_msgs::msg::Mavlink> * pub,
+  const mavlink_message_t * msg, const Framing framing, const std::string & from_frame_id)
+{
   rcpputils::assert_true(msg, "msg not null");
 
-  // NOTE(vooon): unique_ptr publish so intra-process subscribers (the UAS)
-  // get the buffer without a copy.
-  auto rmsg = std::make_unique<mavros_msgs::msg::Mavlink>();
-  auto ok = mavros_msgs::mavlink::convert(*msg, *rmsg, utils::enum_value(framing));
-
   // don't fail if endpoint closed
-  if (!this->source) {
+  if (!pub) {
     return;
   }
 
@@ -803,11 +990,17 @@ void ROSEndpoint::send_message(
   if (!nh) {
     return;
   }
+
+  // NOTE(vooon): unique_ptr publish so intra-process subscribers (the UAS)
+  // get the buffer without a copy.
+  auto rmsg = std::make_unique<mavros_msgs::msg::Mavlink>();
+  auto ok = mavros_msgs::mavlink::convert(*msg, *rmsg, utils::enum_value(framing));
+
   rmsg->header.stamp = nh->now();
   rmsg->header.frame_id = from_frame_id;
 
   if (ok) {
-    this->source->publish(std::move(rmsg));
+    pub->publish(std::move(rmsg));
   } else {
     RCLCPP_ERROR(nh->get_logger(), "message conversion error");
   }

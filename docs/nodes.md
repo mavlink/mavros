@@ -86,7 +86,10 @@ restart.
 - `stale_remote_period` (double, default `60.0`, read-only) - period in seconds
   of the sweep that forgets remote systems. A system that stays silent for one
   to two periods is no longer a routing target. A UDP sender with no system
-  left is dropped two periods after that.
+  left is dropped at the sweep after that.
+- `max_remotes_per_peer` (int, default `1024`, read-only) - how many remote
+  addresses (systems and their components) the router learns from one peer
+  of an endpoint. Messages from further ones are still routed.
 
 #### Services
 
@@ -118,6 +121,19 @@ The Router forwards MAVLink between endpoints with these rules:
 5. GCS targeted → FCU/UAS with matching address.
 6. UAS broadcast → FCU, GCS.
 7. UAS targeted → FCU/GCS.
+
+A targeted message is only sent to a destination the Router has heard from,
+as the MAVLink routing rules require:
+
+- target system and component known → the endpoints (and peers) that
+  component was heard on;
+- component not known, system known → the endpoints the system was heard on;
+- system not known → the message is dropped and counted in
+  `Messages dropped`. It is not turned into a broadcast.
+
+A device that stays silent until it is spoken to still gets every broadcast
+(heartbeats included) on a link with a fixed remote, and is learned from its
+first answer.
 
 An endpoint can have several peers behind it: the clients of a TCP or WebSocket
 server, the remotes of a UDP socket. A targeted message goes only to the peer

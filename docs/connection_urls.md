@@ -136,6 +136,34 @@ TCP and WebSocket
     MAVLink message. The client offers the `mavlink` subprotocol; the server
     confirms it when offered and also accepts clients that do not offer it.
   - A `ws-l` port speaks WebSocket only, a `tcp-l` port raw MAVLink only.
+  - A client of a server that stops reading is disconnected once 1000
+    messages wait for it; the other clients are not affected.
+  - Connections use TCP keepalive and no-delay. A peer that vanished without
+    closing (power, cable, NAT timeout) is noticed in about 30 seconds.
+  - A `ws-l` server does not check the `Origin` header, so a web page opened
+    in a browser that can reach the port can connect to it like any other
+    client. Do not expose a `ws-l` port to machines where that matters; put
+    a reverse proxy (nginx) in front of it for origin checks, authentication
+    and rate limits.
+
+
+IPv6
+----
+
+An IPv6 address goes in brackets, with the port after them:
+
+```
+udp://[::]:14550@
+udp://[fd00::10]:14555@[fd00::20]:14550
+tcp://[fd00::20]:5760
+ws-l://[::1]:5770
+```
+
+  - The bind and the remote address of a UDP link must be of the same family.
+    `udp-b` and `udp-pb` are IPv4 only.
+  - A host name is resolved to IPv4 when it has such an address, to IPv6
+    otherwise. Use the address to pick one.
+  - `[::]` listens on IPv6 and, where the system allows it, on IPv4 as well.
 
 
 TLS arguments
@@ -150,6 +178,7 @@ never the certificate or key itself: the URL shows up in parameters and logs.
 | `key`    | private key for `cert`, PEM. Required | private key for `cert` |
 | `ca`     | CA that client certificates are checked against, used with `verify=peer` | CA to verify the server with. Default: the system trust store. For a self-signed server certificate, that certificate itself |
 | `verify` | `none` (default): clients are not asked for a certificate. `peer`: a client must present one signed by `ca` (mutual TLS) | `peer` (default) verifies the server certificate and host name. `none` turns that off and logs a warning |
+| `server_name` | - | name the server certificate must be issued for, and sent as SNI. Default: the host of the URL. For connecting by address to a server whose certificate has a name |
 
 ```
 wss://gcs.example.org:5770/mavlink?ca=/etc/mavros/ca.pem
@@ -159,6 +188,17 @@ wss://192.168.1.10:5770/?verify=none
 wss-l://0.0.0.0:5770/?cert=server.pem&key=server.key&ca=clients-ca.pem&verify=peer
 wss://gcs.example.org:5770/?ca=server-ca.pem&cert=client.pem&key=client.key
 ```
+
+With a self-signed certificate the name still matters: `ca=` says which
+certificate to trust, the name check says it was issued for this server.
+When that certificate is the only one the CA file holds, the name adds
+little; with a CA that signed several, it is what tells them apart.
+
+When a link opens, the subject, key type and size, expiry and SHA-256
+fingerprint of its own certificate are logged, and after each handshake those
+of the other side. Compare with
+`openssl x509 -noout -fingerprint -sha256 -in cert.pem`. A private key
+protected by a pass phrase is not supported.
 
 TLS needs libmavconn built with OpenSSL. Without it a `wss` URL is rejected
 with an error when the link is opened. Certificate files are read once, when

@@ -175,9 +175,10 @@ public:
     return router;
   }
 
-  Router::SharedPtr create_node_no_endpoints()
+  Router::SharedPtr create_node_no_endpoints(
+    const rclcpp::NodeOptions & options = rclcpp::NodeOptions())
   {
-    auto router = std::make_shared<Router>("test_mavros_router");
+    auto router = std::make_shared<Router>(options, "test_mavros_router");
     router->startup_delay_timer->cancel();
     routers_.push_back(router);
 
@@ -532,7 +533,9 @@ TEST_F(TestRouter, route_targeted_system_component)
   VERIFY_EPS();
 }
 
-TEST_F(TestRouter, route_targeted_miss_falls_back_to_broadcast)
+// A targeted message goes only to a known destination: a system nobody
+// heard of gets nothing, it is not turned into a broadcast.
+TEST_F(TestRouter, route_targeted_unknown_system_is_dropped)
 {
   using MF = mavlink::common::MAV_MODE_FLAG;
   using utils::enum_value;
@@ -551,14 +554,17 @@ TEST_F(TestRouter, route_targeted_miss_falls_back_to_broadcast)
 
   EXPECT_CALL(*fcu1, send_message(_, fr, _, _)).Times(0);
   EXPECT_CALL(*fcu2, send_message(_, fr, _, _)).Times(0);
-  EXPECT_CALL(*uas1, send_message(_, fr, _, _)).Times(1);
-  EXPECT_CALL(*uas2, send_message(_, fr, _, _)).Times(1);
-  EXPECT_CALL(*gcs1, send_message(_, fr, _, _)).Times(1);
-  EXPECT_CALL(*gcs2, send_message(_, fr, _, _)).Times(1);
+  EXPECT_CALL(*uas1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*uas2, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*gcs1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*gcs2, send_message(_, fr, _, _)).Times(0);
 
   router->route_message(fcu1, &smmsg, fr);
 
   VERIFY_EPS();
+  EXPECT_EQ(size_t(1), get_stat_msg_routed(router));
+  EXPECT_EQ(size_t(0), get_stat_msg_sent(router));
+  EXPECT_EQ(size_t(1), get_stat_msg_dropped(router));
 }
 
 TEST_F(TestRouter, route_drops_when_only_same_link_type_exists)
@@ -685,12 +691,25 @@ TEST_F(TestRouter, route_targeted_goes_to_peer)
   router->route_message(fcu, &msg, fr);
   testing::Mock::VerifyAndClearExpectations(&(*gcs));
 
-  // broadcast, and a target nobody heard of: the whole endpoint, once
-  EXPECT_CALL(*gcs, send_message(_, fr, _, peer_t(0))).Times(2);
+  // to a component of system 255 nobody heard: to where the system is
+  EXPECT_CALL(*gcs, send_message(_, fr, _, peer_t(1))).Times(1);
+  EXPECT_CALL(*gcs, send_message(_, fr, _, peer_t(2))).Times(1);
+  msg = make_ping(0xFF, 0x77);
+  router->route_message(fcu, &msg, fr);
+  testing::Mock::VerifyAndClearExpectations(&(*gcs));
+
+  // broadcast: the whole endpoint, once. A system nobody heard of: nothing
+  EXPECT_CALL(*gcs, send_message(_, fr, _, peer_t(0))).Times(1);
   auto hb = make_heartbeat();
   msg = convert_message(hb, 0x0101);
   router->route_message(fcu, &msg, fr);
   msg = make_ping(0x42, 0x01);
+  router->route_message(fcu, &msg, fr);
+  testing::Mock::VerifyAndClearExpectations(&(*gcs));
+
+  // system 0 with a component is still a broadcast
+  EXPECT_CALL(*gcs, send_message(_, fr, _, peer_t(0))).Times(1);
+  msg = make_ping(0x00, 0x01);
   router->route_message(fcu, &msg, fr);
   testing::Mock::VerifyAndClearExpectations(&(*gcs));
 
@@ -768,6 +787,59 @@ TEST_F(TestRouter, endpoint_learns_remotes_per_peer)
   EXPECT_TRUE(has(0x0201));
   ep->peer_closed(0);
   EXPECT_TRUE(has(0x0201));
+}
+
+// One peer cannot make the router remember an unlimited number of addresses,
+// and what a link's peers taught is gone when the link is opened anew.
+TEST_F(TestRouter, endpoint_limits_remotes_and_forgets_peers)
+{
+  rclcpp::NodeOptions options;
+  options.parameter_overrides({rclcpp::Parameter("max_remotes_per_peer", 6)});
+  auto router = create_node_no_endpoints(options);
+
+  router->set_parameters(
+    std::vector<rclcpp::Parameter>{
+        rclcpp::Parameter("uas_urls", std::vector<std::string>{"/uas1"})
+      });
+
+  Endpoint::SharedPtr ep = get_endpoints(router)[1000];
+  ASSERT_TRUE(ep);
+
+  auto count = [&ep](peer_t peer) {
+      std::shared_lock<std::shared_mutex> lock(ep->remote_addrs_mutex);
+      return std::count_if(
+        ep->remote_addrs.begin(), ep->remote_addrs.end(),
+        [peer](addr_t key) {return remote_peer(key) == peer && remote_addr(key) != 0;});
+    };
+
+  // systems 10..29 from peer 5, each brings two keys: three systems fit
+  auto hb = make_heartbeat();
+  for (int round = 0; round < 2; round++) {
+    for (uint8_t sys = 10; sys < 30; sys++) {
+      auto msg = convert_message(hb, (sys << 8) | 1);
+      ep->Endpoint::recv_message(&msg, Framing::ok, 5);
+    }
+    EXPECT_EQ(count(5), 6);
+  }
+  // another peer has an allowance of its own
+  auto msg = convert_message(hb, 0x2001);
+  ep->Endpoint::recv_message(&msg, Framing::ok, 6);
+  EXPECT_EQ(count(6), 2);
+  // none of that kept a message from being routed
+  EXPECT_EQ(size_t(41), get_stat_msg_routed(router));
+
+  // the link behind the endpoint starts over: its peer ids mean nothing now
+  msg = convert_message(hb, 0x3001);
+  ep->Endpoint::recv_message(&msg, Framing::ok);
+  ep->forget_peers();
+  EXPECT_EQ(count(5), 0);
+  EXPECT_EQ(count(6), 0);
+  EXPECT_EQ(count(0), 2);
+
+  // and they are learned again
+  msg = convert_message(hb, 0x0A01);
+  ep->Endpoint::recv_message(&msg, Framing::ok, 5);
+  EXPECT_EQ(count(5), 2);
 }
 
 TEST_F(TestRouter, convert_zero_fills_tail)
