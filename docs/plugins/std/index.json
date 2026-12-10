@@ -2047,7 +2047,7 @@
       {
         "name": "~/local",
         "type_name": "geometry_msgs::msg::PoseStamped",
-        "line": 73,
+        "line": 75,
         "description": "Local position setpoint (SET_POSITION_TARGET_LOCAL_NED).",
         "qos": {
           "kind": "named",
@@ -2058,7 +2058,7 @@
       {
         "name": "~/global",
         "type_name": "geographic_msgs::msg::GeoPoseStamped",
-        "line": 79,
+        "line": 81,
         "description": "Global position setpoint (SET_POSITION_TARGET_GLOBAL_INT). Altitude is WGS84 ellipsoid height and is converted to AMSL.",
         "qos": {
           "kind": "named",
@@ -2069,8 +2069,8 @@
       {
         "name": "~/global_to_local",
         "type_name": "geographic_msgs::msg::GeoPoseStamped",
-        "line": 85,
-        "description": "Global setpoint converted to local setpoint (SET_POSITION_TARGET_LOCAL_NED).",
+        "line": 88,
+        "description": "Global setpoint converted to local setpoint (SET_POSITION_TARGET_LOCAL_NED). Sent only while recent global and local positions are known.",
         "qos": {
           "kind": "named",
           "name": "SensorDataQoS",
@@ -2080,7 +2080,7 @@
       {
         "name": "global_position/global",
         "type_name": "sensor_msgs::msg::NavSatFix",
-        "line": 90,
+        "line": 93,
         "description": "Current global position used for conversion.",
         "qos": {
           "kind": "named",
@@ -2091,7 +2091,7 @@
       {
         "name": "local_position/pose",
         "type_name": "geometry_msgs::msg::PoseStamped",
-        "line": 95,
+        "line": 98,
         "description": "Current local position used for conversion.",
         "qos": {
           "kind": "named",
@@ -2106,7 +2106,7 @@
       {
         "name": "mav_frame",
         "type_name": "string",
-        "line": 56,
+        "line": 58,
         "default_value": "\"LOCAL_NED\""
       }
     ],

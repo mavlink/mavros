@@ -14,6 +14,8 @@
  * @{
  */
 
+#include <optional>
+
 #include <GeographicLib/Geocentric.hpp>
 
 #include "tf2_eigen/tf2_eigen.hpp"
@@ -82,6 +84,7 @@ public:
         &SetpointPositionPlugin::setpointg_cb, this,
         _1));
     //! Global setpoint converted to local setpoint (SET_POSITION_TARGET_LOCAL_NED).
+    //! Sent only while recent global and local positions are known.
     setpointg2l_sub = node->create_subscription<geographic_msgs::msg::GeoPoseStamped>(
       "~/global_to_local", sensor_qos,
       std::bind(&SetpointPositionPlugin::setpointg2l_cb, this, _1));
@@ -117,15 +120,31 @@ private:
   //! current local ENU
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr local_sub;
 
-  /* Stores current gps state. */
-  // sensor_msgs::NavSatFix current_gps_msg;
+  //! Maximum age of the position state used by ~/global_to_local [s]
+  static constexpr double G2L_STATE_TIMEOUT_S = 2.0;
 
-  //! geodetic coordinates LLA
-  Eigen::Vector3d current_gps;
-  //! Current local position in ENU
-  Eigen::Vector3d current_local_pos;
-  //! old time gps time stamp in [ms], to check if new gps msg is received
-  uint32_t old_gps_stamp = 0;
+  // NOTE: all subscriptions below share the node's default (mutually exclusive)
+  //       callback group, so this state needs no lock.
+
+  //! Position with the node time it was received at
+  struct StampedPosition
+  {
+    Eigen::Vector3d pos;
+    rclcpp::Time stamp;
+  };
+
+  //! Pair of positions describing the same point: geodetic LLA and local ENU
+  struct G2LAnchor
+  {
+    Eigen::Vector3d gps;
+    Eigen::Vector3d local_pos;
+    rclcpp::Time stamp;
+  };
+
+  //! Latest local position in ENU, unset until received
+  std::optional<StampedPosition> current_local_pos;
+  //! Global/local pair captured on each GPS update, unset until both are known
+  std::optional<G2LAnchor> g2l_anchor;
 
   MAV_FRAME mav_frame;
 
@@ -234,11 +253,34 @@ private:
      * 4. adds ENU offset to current local ENU to that will be sent to FCU
      */
 
-    GeographicLib::Geocentric earth(
-      GeographicLib::Constants::WGS84_a(), GeographicLib::Constants::WGS84_f());
+    // Without a known, recent global/local position pair the offset below would
+    // be computed from garbage and could send the vehicle anywhere.
+    if (!g2l_anchor) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 10000,
+        "SPG: no global and local position received yet, setpoint not sent.");
+      return;
+    }
+    if ((node->now() - g2l_anchor->stamp).seconds() > G2L_STATE_TIMEOUT_S) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 10000,
+        "SPG: global/local position is older than %.1f s, setpoint not sent.",
+        G2L_STATE_TIMEOUT_S);
+      return;
+    }
 
     Eigen::Vector3d goal_gps(req->pose.position.latitude, req->pose.position.longitude,
       req->pose.position.altitude);
+    if (!goal_gps.allFinite()) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 10000, "SPG: non-finite target, setpoint not sent.");
+      return;
+    }
+
+    const Eigen::Vector3d & current_gps = g2l_anchor->gps;
+
+    GeographicLib::Geocentric earth(
+      GeographicLib::Constants::WGS84_a(), GeographicLib::Constants::WGS84_f());
 
     // current gps -> current ECEF
     Eigen::Vector3d current_ecef;
@@ -262,18 +304,14 @@ private:
 
     tf2::fromMsg(req->pose.orientation, q);
 
-    // set position setpoint
-    sp.translation() = current_local_pos + enu_offset;
+    // set position setpoint. The offset is applied to the local position captured
+    // together with the GPS fix, so repeated setpoints between two GPS updates
+    // give the same target and do not diverge.
+    sp.translation() = g2l_anchor->local_pos + enu_offset;
     // set desired orientation
     sp.linear() = q.toRotationMatrix();
 
-    // Only send if current gps is updated, to avoid divergence
-    if (get_time_boot_ms(req->header.stamp) > old_gps_stamp) {
-      old_gps_stamp = get_time_boot_ms(req->header.stamp);
-      send_position_target(req->header.stamp, sp);
-    } else {
-      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 10000, "SPG: sp not sent.");
-    }
+    send_position_target(req->header.stamp, sp);
   }
 
   /**
@@ -281,7 +319,19 @@ private:
    */
   void gps_cb(const sensor_msgs::msg::NavSatFix::ConstSharedPtr msg)
   {
-    current_gps = {msg->latitude, msg->longitude, msg->altitude};
+    const auto now = node->now();
+    const Eigen::Vector3d gps(msg->latitude, msg->longitude, msg->altitude);
+
+    // Pair the fix with the local position known at this moment. Drop the pair
+    // if either side is unusable, a stale one must not be used for conversion.
+    if (!gps.allFinite() || !current_local_pos ||
+      (now - current_local_pos->stamp).seconds() > G2L_STATE_TIMEOUT_S)
+    {
+      g2l_anchor.reset();
+      return;
+    }
+
+    g2l_anchor = G2LAnchor{gps, current_local_pos->pos, now};
   }
 
   /**
@@ -289,7 +339,13 @@ private:
    */
   void local_cb(const geometry_msgs::msg::PoseStamped::ConstSharedPtr msg)
   {
-    current_local_pos = ftf::to_eigen(msg->pose.position);
+    const auto pos = ftf::to_eigen(msg->pose.position);
+    if (!pos.allFinite()) {
+      current_local_pos.reset();
+      return;
+    }
+
+    current_local_pos = StampedPosition{pos, node->now()};
   }
 };
 
