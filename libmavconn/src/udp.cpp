@@ -113,7 +113,6 @@ MAVConnUDP::MAVConnUDP(
   tx_q{},
   tx_target_idx(0),
   tx_head_ready(false),
-  tx_batch_count(1),
   tx_error_count(0),
   rx_buf{}
 {
@@ -247,7 +246,7 @@ void MAVConnUDP::close()
 }
 
 template<typename ... Args>
-void MAVConnUDP::enqueue(const char * who, PeerId peer, Args && ... args)
+void MAVConnUDP::enqueue(PeerId peer, Args && ... args)
 {
   bool start_chain = false;
   {
@@ -293,8 +292,12 @@ void MAVConnUDP::enqueue(const char * who, PeerId peer, Args && ... args)
     } else   // NOLINT(readability/braces)
 #endif
     {
+      // The socket does not keep up. What has waited longest is worth the
+      // least: the new message takes its place. The datagram being sent is
+      // not in tx_q.
       if (tx_q.size() >= MAX_TXQ_SIZE) {
-        throw std::length_error(std::string("MAVConnUDP::") + who + ": TX queue overflow");
+        tx_q.pop_front();
+        iostat_tx_dropped(PFX);
       }
 
       tx_q.emplace_back(peer, std::forward<Args>(args)...);
@@ -324,7 +327,7 @@ void MAVConnUDP::send_bytes(const uint8_t * bytes, size_t length)
     return;
   }
 
-  enqueue("send_bytes", PEER_ANY, bytes, length);
+  enqueue(PEER_ANY, bytes, length);
 }
 
 void MAVConnUDP::send_message(const mavlink_message_t * message)
@@ -343,7 +346,7 @@ void MAVConnUDP::send_message(const mavlink_message_t * message)
 
   log_send(PFX, message);
 
-  enqueue("send_message", PEER_ANY, message);
+  enqueue(PEER_ANY, message);
 }
 
 void MAVConnUDP::send_message_to(PeerId peer, const mavlink_message_t * message)
@@ -363,7 +366,7 @@ void MAVConnUDP::send_message_to(PeerId peer, const mavlink_message_t * message)
   log_send(PFX, message);
 
   // whether the peer still exists is checked when the datagram is sent
-  enqueue("send_message_to", peer, message);
+  enqueue(peer, message);
 }
 
 void MAVConnUDP::send_message(const mavlink::Message & message, const uint8_t source_compid)
@@ -380,7 +383,7 @@ void MAVConnUDP::send_message(const mavlink::Message & message, const uint8_t so
 
   log_send_obj(PFX, message);
 
-  enqueue("send_message", PEER_ANY, message, get_status_p(), sys_id, source_compid);
+  enqueue(PEER_ANY, message, get_status_p(), sys_id, source_compid);
 }
 
 static inline bool is_transient_udp_error(const asio::error_code & error)
@@ -734,49 +737,53 @@ void MAVConnUDP::do_sendto()
 {
   std::lock_guard<std::mutex> lock(mutex);
 
-  for (;; ) {
+  // tx_flight is the datagram being sent, to one target after another. It is
+  // taken out of tx_q, which may drop its head in the meantime.
+  while (!tx_head_ready) {
     if (!is_open() || tx_q.empty()) {
       tx_in_progress = false;
       return;
     }
 
-    if (!tx_head_ready) {
-      build_targets_locked(tx_q.front().peer, tx_targets);
-      // some of the targets may have got it already, see enqueue()
-      tx_target_idx = tx_q.front().first_target;
-    }
-
-    if (tx_target_idx < tx_targets.size()) {
-      break;
-    }
-
-    // nobody to send that one to
-    tx_q.pop_front();
-    tx_target_idx = 0;
-  }
-
-  // The datagram is put together once and goes to each target unchanged.
-  // Batching takes what is already waiting for the same destination: under
-  // load that saves a system call and the IP/UDP headers per message, and an
-  // idle link sends each message at once as before.
-  if (!tx_head_ready) {
     const PeerId peer = tx_q.front().peer;
+    build_targets_locked(peer, tx_targets);
+    // some of the targets may have got it already, see enqueue()
+    tx_target_idx = tx_q.front().first_target;
+    if (tx_target_idx >= tx_targets.size()) {
+      // nobody to send that one to
+      tx_q.pop_front();
+      continue;
+    }
+
+    // The datagram is put together once and goes to each target unchanged.
+    // Batching takes what is already waiting for the same destination: under
+    // load that saves a system call and the IP/UDP headers per message, and an
+    // idle link sends each message at once as before.
     size_t total = 0;
-
-    tx_head_ready = true;
-
-    tx_bufs.clear();
-    for (auto & item : tx_q) {
+    tx_flight.clear();
+    while (!tx_q.empty()) {
+      auto & item = tx_q.front();
       const size_t nbytes = item.buf.nbytes();
-      if (!tx_bufs.empty() &&
+      if (!tx_flight.empty() &&
         (item.peer != peer || item.first_target != 0 || total + nbytes > batch_size))
       {
         break;
       }
-      tx_bufs.emplace_back(item.buf.dpos(), nbytes);
+      tx_flight.push_back(item);
+      tx_q.pop_front();
       total += nbytes;
     }
-    tx_batch_count = tx_bufs.size();
+
+    tx_bufs.clear();
+    for (auto & item : tx_flight) {
+      tx_bufs.emplace_back(item.buf.dpos(), item.buf.nbytes());
+    }
+    tx_head_ready = true;
+  }
+
+  if (!is_open()) {
+    tx_in_progress = false;
+    return;
   }
 
   tx_in_progress = true;
@@ -809,16 +816,9 @@ void MAVConnUDP::do_sendto()
       {
         std::lock_guard<std::mutex> lock(sthis->mutex);
 
-        if (sthis->tx_q.empty()) {
-          sthis->tx_in_progress = false;
-          return;
-        }
-
         // A datagram is sent whole or not at all, move on to the next remote.
         if (++sthis->tx_target_idx >= sthis->tx_targets.size()) {
-          sthis->tx_q.erase(
-            sthis->tx_q.begin(),
-            sthis->tx_q.begin() + std::min(sthis->tx_batch_count, sthis->tx_q.size()));
+          sthis->tx_flight.clear();
           sthis->tx_target_idx = 0;
           sthis->tx_head_ready = false;
         }

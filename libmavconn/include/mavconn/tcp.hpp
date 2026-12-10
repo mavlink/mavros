@@ -199,7 +199,8 @@ private:
 
   bool tx_in_progress;
   bool tx_is_control;
-  std::deque<MsgBuffer> tx_q;
+  std::deque<MsgBuffer> tx_q;   //!< messages waiting
+  MsgBuffer tx_buf;             //!< the message being written
   std::deque<std::vector<uint8_t>> tx_control_q;   //!< handshake and control frames
   std::array<uint8_t, 14> tx_header;
   std::array<uint8_t, 2048> rx_buf;
@@ -228,7 +229,7 @@ private:
   void send_control(std::vector<uint8_t> && data);
 
   template<typename ... Args>
-  void enqueue(const char * who, Args && ... args);
+  void enqueue(Args && ... args);
 
   //! The connection (attempt) is over: connect again, or finish if accepted.
   void fail(const std::string & reason);

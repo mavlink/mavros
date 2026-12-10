@@ -58,6 +58,7 @@ MAVConnInterface::MAVConnInterface(uint8_t system_id, uint8_t component_id)
   signing_enabled(false),
   tx_total_bytes(0),
   rx_total_bytes(0),
+  tx_dropped_msgs(0),
   last_tx_total_bytes(0),
   last_rx_total_bytes(0),
   last_iostat(steady_clock::now())
@@ -78,6 +79,7 @@ MAVConnInterface::IOStat MAVConnInterface::get_iostat()
 
   stat.tx_total_bytes = tx_total_bytes;
   stat.rx_total_bytes = rx_total_bytes;
+  stat.tx_dropped_msgs = tx_dropped_msgs;
 
   auto d_tx = stat.tx_total_bytes - last_tx_total_bytes;
   auto d_rx = stat.rx_total_bytes - last_rx_total_bytes;
@@ -108,6 +110,16 @@ void MAVConnInterface::iostat_tx_add(size_t bytes)
 void MAVConnInterface::iostat_rx_add(size_t bytes)
 {
   rx_total_bytes += bytes;
+}
+
+void MAVConnInterface::iostat_tx_dropped(const char * pfx)
+{
+  // A link that does not keep up drops one message for each one sent.
+  const size_t count = ++tx_dropped_msgs;
+  if (count % MAX_TXQ_SIZE == 1) {
+    CONSOLE_BRIDGE_logWarn(
+      "%s%zu: send queue is full, oldest message dropped (%zu so far)", pfx, conn_id, count);
+  }
 }
 
 void MAVConnInterface::parse_buffer(

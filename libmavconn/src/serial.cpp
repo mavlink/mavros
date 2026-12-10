@@ -46,6 +46,7 @@ MAVConnSerial::MAVConnSerial(
   serial_dev(io_context),
   tx_in_progress(false),
   tx_q{},
+  tx_buf{},
   rx_buf{}
 {
   using SPB = asio::serial_port_base;
@@ -162,6 +163,16 @@ void MAVConnSerial::close()
   }
 }
 
+void MAVConnSerial::drop_oldest_if_full()
+{
+  // The link does not keep up. What has waited longest is worth the least:
+  // the new message takes its place. The one being written is not in tx_q.
+  if (tx_q.size() >= MAX_TXQ_SIZE) {
+    tx_q.pop_front();
+    iostat_tx_dropped(PFX);
+  }
+}
+
 void MAVConnSerial::send_bytes(const uint8_t * bytes, size_t length)
 {
   if (!is_open()) {
@@ -173,9 +184,7 @@ void MAVConnSerial::send_bytes(const uint8_t * bytes, size_t length)
   {
     std::lock_guard<std::mutex> lock(mutex);
 
-    if (tx_q.size() >= MAX_TXQ_SIZE) {
-      throw std::length_error("MAVConnSerial::send_bytes: TX queue overflow");
-    }
+    drop_oldest_if_full();
 
     tx_q.emplace_back(bytes, length);
     if (!tx_in_progress) {
@@ -204,9 +213,7 @@ void MAVConnSerial::send_message(const mavlink_message_t * message)
   {
     std::lock_guard<std::mutex> lock(mutex);
 
-    if (tx_q.size() >= MAX_TXQ_SIZE) {
-      throw std::length_error("MAVConnSerial::send_message: TX queue overflow");
-    }
+    drop_oldest_if_full();
 
     tx_q.emplace_back(message);
     if (!tx_in_progress) {
@@ -233,9 +240,7 @@ void MAVConnSerial::send_message(const mavlink::Message & message, const uint8_t
   {
     std::lock_guard<std::mutex> lock(mutex);
 
-    if (tx_q.size() >= MAX_TXQ_SIZE) {
-      throw std::length_error("MAVConnSerial::send_message: TX queue overflow");
-    }
+    drop_oldest_if_full();
 
     tx_q.emplace_back(message, get_status_p(), sys_id, source_compid);
     if (!tx_in_progress) {
@@ -279,7 +284,10 @@ void MAVConnSerial::do_write(bool check_tx_state)
 
   tx_in_progress = true;
   auto sthis = shared_from_this();
-  auto & buf_ref = tx_q.front();
+  // out of the queue, which may drop its head while this one is written
+  tx_buf = tx_q.front();
+  tx_q.pop_front();
+  auto & buf_ref = tx_buf;
   // asio::async_write loops over partial writes internally and calls the
   // handler once the whole buffer is sent, so no manual pos tracking/resend.
   asio::async_write(
@@ -295,13 +303,6 @@ void MAVConnSerial::do_write(bool check_tx_state)
       bool continue_send = false;
       {
         std::lock_guard<std::mutex> lock(sthis->mutex);
-
-        if (sthis->tx_q.empty()) {
-          sthis->tx_in_progress = false;
-          return;
-        }
-
-        sthis->tx_q.pop_front();
 
         if (!sthis->tx_q.empty()) {
           continue_send = true;

@@ -328,6 +328,7 @@ MAVConnTCPClient::MAVConnTCPClient(
   tx_in_progress(false),
   tx_is_control(false),
   tx_q{},
+  tx_buf{},
   tx_header{},
   rx_buf{},
   ws_close_after_flush(false)
@@ -362,6 +363,7 @@ MAVConnTCPClient::MAVConnTCPClient(
   tx_in_progress(false),
   tx_is_control(false),
   tx_q{},
+  tx_buf{},
   tx_header{},
   rx_buf{},
   ws_close_after_flush(false)
@@ -855,7 +857,10 @@ void MAVConnTCPClient::do_send()
     bufs = {buffer(tx_control_q.front()), asio::const_buffer()};
   } else if (!tx_q.empty() && connected) {
     tx_is_control = false;
-    auto & buf_ref = tx_q.front();
+    // out of the queue, which may drop its head while this one is written
+    tx_buf = tx_q.front();
+    tx_q.pop_front();
+    auto & buf_ref = tx_buf;
 
     if (options.websocket) {
       // one binary frame per queued buffer; client frames are masked
@@ -901,9 +906,6 @@ void MAVConnTCPClient::on_written(error_code ec, size_t bytes)
       hang_up = ws_close_after_flush && tx_control_q.empty();
     } else {
       iostat_tx_add(bytes);
-      if (!tx_q.empty()) {
-        tx_q.pop_front();
-      }
     }
   }
 
@@ -916,7 +918,7 @@ void MAVConnTCPClient::on_written(error_code ec, size_t bytes)
 }
 
 template<typename ... Args>
-void MAVConnTCPClient::enqueue(const char * who, Args && ... args)
+void MAVConnTCPClient::enqueue(Args && ... args)
 {
   if (!connected) {
     // not an error: the link is (re)connecting
@@ -984,19 +986,22 @@ void MAVConnTCPClient::enqueue(const char * who, Args && ... args)
       start_chain = true;
     } else   // NOLINT(readability/braces)
 #endif
-    if (tx_q.size() >= MAX_TXQ_SIZE) {
-      if (!accepted) {
-        throw std::length_error(std::string("MAVConnTCPClient::") + who + ": TX queue overflow");
-      }
-
-      // A client of the server that does not read. It is disconnected, and
-      // nothing is thrown: the caller is in the middle of sending the message
-      // to all clients, the others must still get it.
+    if (accepted && tx_q.size() >= MAX_TXQ_SIZE) {
+      // A client of the server that does not read. It is disconnected, not
+      // kept with a queue of its own to fill for ever.
       if (tx_overflow.exchange(true)) {
         return;
       }
       drop_client = true;
     } else {
+      // The link to the server does not keep up. What has waited longest is
+      // worth the least: the new message takes its place. The one being
+      // written is not in tx_q.
+      if (tx_q.size() >= MAX_TXQ_SIZE) {
+        tx_q.pop_front();
+        iostat_tx_dropped(PFX);
+      }
+
       tx_q.emplace_back(std::forward<Args>(args)...);
       // Only the producer that turns the queue from idle to active posts a send
       // handler; an in-progress chain drains everything enqueued meanwhile.
@@ -1030,7 +1035,7 @@ void MAVConnTCPClient::send_bytes(const uint8_t * bytes, size_t length)
     return;
   }
 
-  enqueue("send_bytes", bytes, length);
+  enqueue(bytes, length);
 }
 
 void MAVConnTCPClient::send_message(const mavlink_message_t * message)
@@ -1044,7 +1049,7 @@ void MAVConnTCPClient::send_message(const mavlink_message_t * message)
 
   log_send(PFX, message);
 
-  enqueue("send_message", message);
+  enqueue(message);
 }
 
 void MAVConnTCPClient::send_message(const mavlink::Message & message, const uint8_t source_compid)
@@ -1056,7 +1061,7 @@ void MAVConnTCPClient::send_message(const mavlink::Message & message, const uint
 
   log_send_obj(PFX, message);
 
-  enqueue("send_message", message, get_status_p(), sys_id, source_compid);
+  enqueue(message, get_status_p(), sys_id, source_compid);
 }
 
 std::vector<PeerInfo> MAVConnTCPClient::get_peers()
