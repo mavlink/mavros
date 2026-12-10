@@ -1,0 +1,29 @@
+---
+
+name: Cog
+
+# Generated regions must match their cog snippets, with the pymavlink pinned in
+# tools/uv.lock. A pymavlink bump that changes MAVLink definitions fails here
+# until the files are regenerated (./tools/cogall.sh) in the same pull request.
+
+on:
+  push:
+    branches: [master, ros2]
+  pull_request:
+    branches: [master, ros2]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cog-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7  # nosemgrep
+      - run: pipx install uv
+      - run: uv run --project tools --locked python tools/check_cog.py
