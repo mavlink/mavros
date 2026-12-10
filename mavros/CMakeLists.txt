@@ -332,6 +332,14 @@ if(BUILD_TESTING)
     mavros ${nav_msgs_TARGETS} ${std_srvs_TARGETS} ${trajectory_msgs_TARGETS}
   )
 
+  ament_add_gtest(mavros-plugin-setpoint-attitude-body-rate
+    test/test_setpoint_attitude_body_rate.cpp)
+  target_link_libraries(mavros-plugin-setpoint-attitude-body-rate
+    mavros
+    ${geometry_msgs_TARGETS}
+    ${mavros_msgs_TARGETS}
+  )
+
   ament_add_gtest(mavros-plugin-command test/test_command.cpp)
   target_link_libraries(mavros-plugin-command
     mavros
