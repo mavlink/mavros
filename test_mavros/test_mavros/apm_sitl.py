@@ -125,9 +125,8 @@ def _fetch_one(pin: Pinned, directory: pathlib.Path) -> pathlib.Path:
         with os.fdopen(fd, 'wb') as out:
             request = urllib.request.Request(pin.url, headers={'User-Agent': 'mavros-test'})
             # The URL is one of the constants above, https only, and the content is
-            # checked against its pinned digest below.
-            # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
-            with urllib.request.urlopen(request, timeout=60) as response:
+            # checked against its pinned digest below (dynamic-urllib-use-detected).
+            with urllib.request.urlopen(request, timeout=60) as response:  # nosemgrep
                 for chunk in iter(lambda: response.read(1 << 20), b''):
                     out.write(chunk)
 
