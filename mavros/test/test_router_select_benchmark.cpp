@@ -61,7 +61,8 @@ public:
   void send_message(
     const mavlink_message_t *,
     const Framing,
-    const std::string &) override
+    const std::string &,
+    mavros::router::peer_t) override
   {
     sends.fetch_add(1, std::memory_order_relaxed);
   }

@@ -52,6 +52,29 @@ namespace router
 
 using id_t = uint32_t;
 using addr_t = uint32_t;
+using peer_t = mavconn::PeerId;
+
+/**
+ * An endpoint may have several peers: clients of a TCP server, remotes of a
+ * UDP socket. A remote address (sysid.compid) is remembered together with the
+ * peer it was heard from: peer id in the high half of the key, address in the
+ * low one. Peer 0 is the endpoint as a whole, so for single-peer endpoints
+ * the key is just the address.
+ */
+constexpr addr_t remote_key(peer_t peer, addr_t addr)
+{
+  return (static_cast<addr_t>(peer) << 16) | (addr & 0xffff);
+}
+
+constexpr addr_t remote_addr(addr_t key)
+{
+  return key & 0xffff;
+}
+
+constexpr peer_t remote_peer(addr_t key)
+{
+  return static_cast<peer_t>(key >> 16);
+}
 
 using mavconn::Framing;
 using ::mavlink::mavlink_message_t;
@@ -67,7 +90,8 @@ class Router;
  * Represents one network connection to the Router
  *
  * One endpoint could map to several remote devices,
- * e.g. mesh radio for swarm.
+ * e.g. mesh radio for swarm. It also could have several peers,
+ * each with remote devices of its own, e.g. clients of a TCP server.
  */
 class Endpoint : public std::enable_shared_from_this<Endpoint>
 {
@@ -107,7 +131,7 @@ public:
   Type link_type;                        // class of the endpoint
   std::string url;                       // url to open that endpoint
   std::shared_mutex remote_addrs_mutex;  // guards remote_addrs and stale_addrs
-  std::set<addr_t> remote_addrs;         // remotes that we heard there
+  std::set<addr_t> remote_addrs;         // remotes that we heard there, see remote_key()
   std::set<addr_t> stale_addrs;          // temporary storage for stale remote addrs
 
   // "ep:<id>" string used as the Mavlink message frame_id in the hot path.
@@ -129,10 +153,23 @@ public:
   virtual std::pair<bool, std::string> open() = 0;
   virtual void close() = 0;
 
+  /**
+   * @param[in] peer  the peer to send to, 0 for all peers of the endpoint
+   */
   virtual void send_message(
     const mavlink_message_t * msg, const Framing framing = Framing::ok,
-    const std::string & from_frame_id = "") = 0;
-  virtual void recv_message(const mavlink_message_t * msg, const Framing framing = Framing::ok);
+    const std::string & from_frame_id = "", peer_t peer = 0) = 0;
+  /**
+   * @param[in] peer  the peer the message came from
+   */
+  virtual void recv_message(
+    const mavlink_message_t * msg, const Framing framing = Framing::ok,
+    peer_t peer = 0);
+
+  //! A peer is gone: forget what was heard from it.
+  void peer_closed(peer_t peer);
+  //! Called after each stale address sweep, to let go of peers nobody talks through.
+  virtual void drop_idle_peers() {}
 
   virtual std::string diag_name();
   virtual void diag_run(diagnostic_updater::DiagnosticStatusWrapper & stat) = 0;
@@ -159,6 +196,22 @@ private:
  * 6. UAS broadcast -> FCU, GCS
  * 7. UAS targeted -> FCU/GCS
  */
+/**
+ * Where a message goes: an endpoint, and one of its peers or all of them (0).
+ */
+struct RouteTarget
+{
+  RouteTarget() = default;
+
+  template<typename T>
+  RouteTarget(const std::shared_ptr<T> & ep_, peer_t peer_ = 0)  // NOLINT(runtime/explicit)
+  : ep(ep_), peer(peer_)
+  {}
+
+  Endpoint::SharedPtr ep;
+  peer_t peer {0};
+};
+
 class Router : public rclcpp::Node
 {
 public:
@@ -211,9 +264,19 @@ public:
     reconnect_timer =
       this->create_wall_timer(30s, [this]() {this->periodic_reconnect_endpoints();});
 
-    // collect garbage addrs each minute
-    stale_addrs_timer =
-      this->create_wall_timer(60s, [this]() {this->periodic_clear_stale_remote_addrs();});
+    // Collect garbage addrs each minute by default. A remote that stays
+    // silent for one to two periods is forgotten.
+    rcl_interfaces::msg::ParameterDescriptor stale_desc;
+    stale_desc.description =
+      "Period of the stale remote address sweep, seconds. A remote silent for "
+      "one to two periods is forgotten, a learned UDP peer with no remotes "
+      "left is dropped two periods later";
+    stale_desc.read_only = true;
+    const double stale_period = std::max(
+      1.0, this->declare_parameter<double>("stale_remote_period", 60.0, stale_desc));
+    stale_addrs_timer = this->create_wall_timer(
+      std::chrono::duration<double>(stale_period),
+      [this]() {this->periodic_clear_stale_remote_addrs();});
 
     diagnostic_updater.setHardwareID("none");  // NOTE: router connects several hardwares
     diagnostic_updater.add("MAVROS Router", this, &Router::diag_run);
@@ -291,11 +354,11 @@ private:
   // map stores all routing endpoints
   std::unordered_map<id_t, Endpoint::SharedPtr> endpoints;
 
-  // Reverse reachability index: remote address -> endpoints that can receive
-  // on it. Built lazily from `endpoints`/`remote_addrs` in rebuild_remote_index()
+  // Reverse reachability index: remote address -> endpoints (and their peers)
+  // that can receive on it. Built lazily from `endpoints`/`remote_addrs` in rebuild_remote_index()
   // and kept in sync synchronously on add/del. Guards: index_mutex.
   std::shared_mutex index_mutex;
-  std::unordered_map<addr_t, std::vector<Endpoint::SharedPtr>> remote_index;
+  std::unordered_map<addr_t, std::vector<RouteTarget>> remote_index;
   // Set when any endpoint's reachability set changed since the last rebuild.
   // Cleared only by the thread that wins the CAS in route_message().
   std::atomic<bool> remote_index_dirty{true};
@@ -357,8 +420,9 @@ private:
  * MAVConnEndpoint implements Endpoint for FCU or GCS connection
  * via good old libmavconn url's
  *
- * TODO(vooon): support multiple remotes on UDP,
- *              choose right TCP client instead of simple broadcast
+ * Clients of a TCP / WebSocket server and remotes of a UDP socket are peers
+ * of the endpoint: a targeted message goes only to the peer the target was
+ * heard from.
  *
  * NOTE(vooon): do we still need PX4 USB quirk?
  */
@@ -377,6 +441,9 @@ public:
 
   mavconn::MAVConnInterface::Ptr link;       // connection
   size_t stat_last_drop_count;
+  std::set<peer_t> idle_peers;               // peers without remotes at the last sweep
+
+  void drop_idle_peers() override;
 
   bool is_open() override;
   std::pair<bool, std::string> open() override;
@@ -384,7 +451,7 @@ public:
 
   void send_message(
     const mavlink_message_t * msg, const Framing framing = Framing::ok,
-    const std::string & from_frame_id = "") override;
+    const std::string & from_frame_id = "", peer_t peer = 0) override;
 
   void diag_run(diagnostic_updater::DiagnosticStatusWrapper & stat) override;
 };
@@ -418,7 +485,7 @@ public:
 
   void send_message(
     const mavlink_message_t * msg, const Framing framing = Framing::ok,
-    const std::string & from_frame_id = "") override;
+    const std::string & from_frame_id = "", peer_t peer = 0) override;
 
   void diag_run(diagnostic_updater::DiagnosticStatusWrapper & stat) override;
 

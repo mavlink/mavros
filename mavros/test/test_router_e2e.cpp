@@ -26,6 +26,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -377,6 +378,89 @@ TEST_F(E2ERouter, fcu_broadcast_reaches_gcs)
 // Targeted routing: each UAS learns its address, then an FCU sends a targeted
 // PING to each UAS plus one broadcast. Each UAS must receive exactly its own
 // PING and the broadcast, and none of the others'.
+// Several ground stations behind one listening UDP endpoint are peers of it:
+// a targeted message reaches only the one that has the target, and a stranger
+// sending garbage to the port neither gets traffic nor takes it away.
+TEST_F(E2ERouter, udp_peers_get_their_own_messages)
+{
+  rclcpp::NodeOptions opts;
+  opts.use_intra_process_comms(true);
+  auto router = std::make_shared<Router>(opts, "e2e_router");
+  router->set_parameters({
+        rclcpp::Parameter(
+            "fcu_urls", std::vector<std::string>{
+          format("udp://127.0.0.1:%d@127.0.0.1:%d", fcu_bind(0), fcu_remote(0))}),
+        rclcpp::Parameter(
+            "gcs_urls", std::vector<std::string>{format("udp://127.0.0.1:%d@", gcs_bind())}),
+  });
+  exec_->add_node(router);
+  routers_.push_back(router);
+  start_spinner(router, 2);
+
+  auto fcu = make_sender(fcu_remote(0), fcu_bind(0));
+  auto gcs_a = make_sender(gcs_remote(), gcs_bind());
+  auto gcs_b = make_sender(gcs_remote() + 1, gcs_bind());
+  auto stranger = make_sender(gcs_remote() + 2, gcs_bind());
+
+  auto send_hb = [](asio::ip::udp::socket & s, uint8_t sysid) {
+      mavlink::minimal::msg::HEARTBEAT hb{};
+      uint8_t wire[512];
+      auto len = build_frame(hb, sysid, 1, wire);
+      s.send(asio::buffer(wire, len));
+    };
+  auto send_ping = [&](uint8_t target_system, uint8_t target_component) {
+      mavlink::common::msg::PING ping{};
+      ping.time_usec = 1;
+      ping.target_system = target_system;
+      ping.target_component = target_component;
+      uint8_t wire[512];
+      auto len = build_frame(ping, 1, 1, wire);
+      fcu.send(asio::buffer(wire, len));
+    };
+  auto wait_count = [&](asio::ip::udp::socket & s, size_t & count, size_t expect) {
+      const auto deadline = std::chrono::steady_clock::now() + 5s;
+      while (count < expect && std::chrono::steady_clock::now() < deadline) {
+        drain(s, count);
+        std::this_thread::sleep_for(5ms);
+      }
+      return count >= expect;
+    };
+
+  size_t fcu_rx = 0, a_rx = 0, b_rx = 0, stranger_rx = 0;
+
+  // the stations introduce themselves: 250.1 and 251.1
+  send_hb(gcs_a, 250);
+  send_hb(gcs_b, 251);
+  ASSERT_TRUE(wait_count(fcu, fcu_rx, 2));
+
+  // the stranger does not speak MAVLink
+  const std::array<uint8_t, 40> junk{};
+  stranger.send(asio::buffer(junk));
+  stranger.send(asio::buffer(junk.data(), 1));
+
+  send_ping(250, 1);
+  ASSERT_TRUE(wait_count(gcs_a, a_rx, 1));
+  send_ping(251, 1);
+  ASSERT_TRUE(wait_count(gcs_b, b_rx, 1));
+  send_ping(0, 0);
+  ASSERT_TRUE(wait_count(gcs_a, a_rx, 2));
+  ASSERT_TRUE(wait_count(gcs_b, b_rx, 2));
+
+  std::this_thread::sleep_for(100ms);
+  drain(gcs_a, a_rx);
+  drain(gcs_b, b_rx);
+  drain(stranger, stranger_rx);
+  EXPECT_EQ(a_rx, 2U);
+  EXPECT_EQ(b_rx, 2U);
+  EXPECT_EQ(stranger_rx, 0U);
+
+  // stations on one endpoint do not hear each other, the FCU heard both
+  drain(fcu, fcu_rx);
+  EXPECT_EQ(fcu_rx, 2U);
+
+  stop_spinner();
+}
+
 TEST_F(E2ERouter, uas_targeted_routing)
 {
   constexpr int UAS_COUNT = 4;

@@ -35,7 +35,7 @@ namespace
 // allocation per routed message.
 constexpr size_t kMaxRoutingTargets = 32;
 using TargetList = mavros::utils::InlineVector<
-  mavros::router::Endpoint::SharedPtr, kMaxRoutingTargets>;
+  mavros::router::RouteTarget, kMaxRoutingTargets>;
 }   // namespace
 
 std::atomic<id_t> Router::id_counter {1000};
@@ -85,10 +85,10 @@ void Router::route_message(
         return;
       }
       for (const auto & dest : it->second) {
-        if (src->id == dest->id) {
-          continue;     // do not echo message
+        if (src->id == dest.ep->id) {
+          continue;     // do not echo message, not even to other peers of the endpoint
         }
-        if (src->link_type == dest->link_type) {
+        if (src->link_type == dest.ep->link_type) {
           continue;     // drop messages between same type FCU/GCS/UAS
         }
         out.push_back(dest);
@@ -114,7 +114,7 @@ void Router::route_message(
   }   // index_lock released; targets holds SharedPtrs so endpoints stay alive
 
   for (const auto & dest : targets) {
-    dest->send_message(msg, framing, src->frame_id());
+    dest.ep->send_message(msg, framing, src->frame_id(), dest.peer);
   }
   const auto sent_cnt = targets.size();
 
@@ -147,8 +147,8 @@ void Router::rebuild_remote_index()
   for (const auto & kv : endpoints) {
     const auto & ep = kv.second;
     std::shared_lock ep_lock(ep->remote_addrs_mutex);
-    for (addr_t addr : ep->remote_addrs) {
-      remote_index[addr].push_back(ep);
+    for (addr_t key : ep->remote_addrs) {
+      remote_index[remote_addr(key)].push_back(RouteTarget(ep, remote_peer(key)));
     }
   }
 }
@@ -158,7 +158,11 @@ void Router::remove_from_index(const Endpoint::SharedPtr & ep)
   // Caller must hold a unique_lock on index_mutex.
   for (auto & kv : remote_index) {
     auto & vec = kv.second;
-    vec.erase(std::remove(vec.begin(), vec.end(), ep), vec.end());
+    vec.erase(
+      std::remove_if(
+        vec.begin(), vec.end(),
+        [&ep](const RouteTarget & target) {return target.ep == ep;}),
+      vec.end());
   }
 }
 
@@ -199,7 +203,7 @@ void Router::add_endpoint(
     unique_lock lock(mu);
     this->endpoints[id] = ep;
     // New endpoint accepts broadcasts by default (Endpoint ctor seeded {0}).
-    remote_index[0x0000].push_back(ep);
+    remote_index[0x0000].push_back(RouteTarget(ep));
   }
   this->diagnostic_updater.add(
     ep->diag_name(),
@@ -401,8 +405,8 @@ void Router::periodic_clear_stale_remote_addrs()
         if (addr != 0x0000 && p->remote_addrs.erase(addr) != 0) {
           changed = true;
           RCLCPP_INFO(
-            lg, "link[%d] removed stale remote address %d.%d", p->id, addr >> 8,
-            addr & 0xff);
+            lg, "link[%d] removed stale remote address %d.%d", p->id,
+            remote_addr(addr) >> 8, remote_addr(addr) & 0xff);
         }
       }
 
@@ -417,6 +421,9 @@ void Router::periodic_clear_stale_remote_addrs()
     if (changed) {
       remote_index_dirty.store(true, std::memory_order_relaxed);
     }
+
+    // A peer that nobody talks through any more is let go.
+    p->drop_idle_peers();
   }
 }
 
@@ -439,17 +446,47 @@ void Router::diag_run(diagnostic_updater::DiagnosticStatusWrapper & stat)
   }
 }
 
-void Endpoint::recv_message(const mavlink_message_t * msg, const Framing framing)
+void Endpoint::peer_closed(peer_t peer)
+{
+  if (peer == 0) {
+    // The only peer of a single-peer link (a TCP client that lost its
+    // connection): what was heard from it goes stale by itself.
+    return;
+  }
+
+  bool changed = false;
+  {
+    std::unique_lock<std::shared_mutex> lock(this->remote_addrs_mutex);
+
+    auto of_peer = [peer](addr_t key) {return remote_peer(key) == peer;};
+    changed = std::erase_if(this->remote_addrs, of_peer) > 0;
+    std::erase_if(this->stale_addrs, of_peer);
+  }
+
+  auto * nh = this->parent;
+  if (!nh || !changed) {
+    return;
+  }
+
+  nh->remote_index_dirty.store(true, std::memory_order_relaxed);
+  RCLCPP_INFO(nh->get_logger(), "link[%d] peer %u is gone, its remotes removed", this->id, peer);
+}
+
+void Endpoint::recv_message(const mavlink_message_t * msg, const Framing framing, peer_t peer)
 {
   rcpputils::assert_true(msg, "msg not nullptr");
   // rcpputils::assert_true(this->parent, "parent not nullptr");
 
-  const addr_t sysid_addr = msg->sysid << 8;
-  const addr_t sysid_compid_addr = (msg->sysid << 8) | msg->compid;
+  const addr_t sysid_addr = remote_key(peer, msg->sysid << 8);
+  const addr_t sysid_compid_addr = remote_key(peer, (msg->sysid << 8) | msg->compid);
 
-  bool new_sysid_addr;
-  bool new_sysid_compid_addr;
-  {
+  bool new_sysid_addr = false;
+  bool new_sysid_compid_addr = false;
+  // Routes are not learned from a frame that failed the checksum or the
+  // signature check: it says nothing reliable about its sender.
+  // Address 0 is the broadcast, which every endpoint has as a whole already.
+  const bool trusted = framing != Framing::bad_crc && framing != Framing::bad_signature;
+  if (trusted && msg->sysid != 0) {
     std::unique_lock<std::shared_mutex> lock(this->remote_addrs_mutex);
 
     // save source addr to remote_addrs
@@ -470,9 +507,15 @@ void Endpoint::recv_message(const mavlink_message_t * msg, const Framing framing
     // routed message rebuilds. A relaxed store is enough -- the flag is just a
     // gate; index_mutex provides the real synchronization on rebuild.
     nh->remote_index_dirty.store(true, std::memory_order_relaxed);
-    RCLCPP_INFO(
-      nh->get_logger(), "link[%d] detected remote address %d.%d", this->id, msg->sysid,
-      msg->compid);
+    if (peer != 0) {
+      RCLCPP_INFO(
+        nh->get_logger(), "link[%d] detected remote address %d.%d at peer %u", this->id,
+        msg->sysid, msg->compid, peer);
+    } else {
+      RCLCPP_INFO(
+        nh->get_logger(), "link[%d] detected remote address %d.%d", this->id, msg->sysid,
+        msg->compid);
+    }
   }
 
   nh->route_message(shared_from_this(), msg, framing);
@@ -501,24 +544,37 @@ std::pair<bool, std::string> MAVConnEndpoint::open()
 
   try {
     auto weak_self = weak_from_this();
-    this->link = mavconn::MAVConnInterface::open_url(
-      this->url, 1, mavconn::MAV_COMP_ID_UDP_BRIDGE,
-      [weak_self](const mavlink_message_t * msg, const Framing framing) {
+    auto new_link = mavconn::MAVConnInterface::open_url_no_connect(
+      this->url, 1, mavconn::MAV_COMP_ID_UDP_BRIDGE, nh->get_shared_io());
+
+    new_link->peer_message_received_cb =
+      [weak_self](mavconn::PeerId peer, const mavlink_message_t * msg, const Framing framing) {
         if (auto self = weak_self.lock()) {
-          self->recv_message(msg, framing);
+          self->recv_message(msg, framing, peer);
         }
-      },
-      mavconn::MAVConnInterface::ClosedCb(),
-      nh->get_shared_io());
+      };
+    new_link->peer_event_cb =
+      [weak_self](mavconn::PeerId peer, mavconn::PeerEvent event) {
+        if (event != mavconn::PeerEvent::closed) {
+          return;
+        }
+        if (auto self = weak_self.lock()) {
+          self->peer_closed(peer);
+        }
+      };
+
+    // not necessary because router would not serialize mavlink::Message
+    // but that is a good default
+    new_link->set_protocol_version(mavconn::Protocol::V20);
+
+    // TODO(vooon): message signing?
+
+    this->idle_peers.clear();
+    this->link = new_link;
+    new_link->connect(mavconn::MAVConnInterface::ReceivedCb());
   } catch (mavconn::DeviceError & ex) {
     return {false, ex.what()};
   }
-
-  // not necessary because router would not serialize mavlink::Message
-  // but that is a good default
-  this->link->set_protocol_version(mavconn::Protocol::V20);
-
-  // TODO(vooon): message signing?
 
   return {true, ""};
 }
@@ -535,7 +591,7 @@ void MAVConnEndpoint::close()
 
 void MAVConnEndpoint::send_message(
   const mavlink_message_t * msg, const Framing framing,
-  const std::string & from_frame_id [[maybe_unused]])
+  const std::string & from_frame_id [[maybe_unused]], peer_t peer)
 {
   (void)framing;
 
@@ -543,18 +599,59 @@ void MAVConnEndpoint::send_message(
     return;
   }
 
-  this->link->send_message_ignore_drop(msg);
+  this->link->send_message_to_ignore_drop(peer, msg);
+}
+
+void MAVConnEndpoint::drop_idle_peers()
+{
+  auto link_ = this->link;
+  if (!link_) {
+    return;
+  }
+
+  std::set<peer_t> active;
+  {
+    std::shared_lock<std::shared_mutex> lock(this->remote_addrs_mutex);
+    for (auto key : this->remote_addrs) {
+      active.insert(remote_peer(key));
+    }
+  }
+
+  // Only peers the link learned from traffic (UDP senders) can be dropped.
+  // One that had no remote at two sweeps in a row is gone; it becomes a peer
+  // again with its next valid packet.
+  std::set<peer_t> idle_now;
+  for (const auto & peer : link_->get_peers()) {
+    if (peer.fixed || peer.id == 0 || active.count(peer.id) != 0) {
+      continue;
+    }
+
+    if (this->idle_peers.count(peer.id) != 0) {
+      if (auto * nh = this->parent) {
+        RCLCPP_INFO(
+          nh->get_logger(), "link[%d] dropped idle peer %u (%s)", this->id, peer.id,
+          peer.address.c_str());
+      }
+      link_->drop_peer(peer.id);
+    } else {
+      idle_now.insert(peer.id);
+    }
+  }
+  this->idle_peers = std::move(idle_now);
 }
 
 void MAVConnEndpoint::diag_run(diagnostic_updater::DiagnosticStatusWrapper & stat)
 {
-  if (!this->link) {
+  auto link_ = this->link;
+  if (!link_) {
     stat.summary(2, "closed");
     return;
   }
 
-  auto mav_status = this->link->get_status();
-  auto iostat = this->link->get_iostat();
+  auto mav_status = link_->get_status();
+  auto iostat = link_->get_iostat();
+  const bool is_connected = link_->is_connected();
+  const auto peers = link_->get_peers();
 
   stat.addf("Received packets", "%u", mav_status.packet_rx_success_count);
   stat.addf("Dropped packets", "%u", mav_status.packet_rx_drop_count);
@@ -577,11 +674,26 @@ void MAVConnEndpoint::diag_run(diagnostic_updater::DiagnosticStatusWrapper & sta
   stat.addf("Remotes count", "%zu", remote_addrs_copy.size());
 
   size_t idx = 0;
-  for (auto addr : remote_addrs_copy) {
-    stat.addf(utils::format("Remote [%d]", idx++), "%d.%d", addr >> 8, addr & 0xff);
+  for (auto key : remote_addrs_copy) {
+    const auto addr = remote_addr(key);
+    const auto peer = remote_peer(key);
+    if (peer != 0) {
+      stat.addf(
+        utils::format("Remote [%d]", idx++), "%d.%d at peer %u", addr >> 8, addr & 0xff, peer);
+    } else {
+      stat.addf(utils::format("Remote [%d]", idx++), "%d.%d", addr >> 8, addr & 0xff);
+    }
   }
 
-  if (mav_status.packet_rx_drop_count > stat_last_drop_count) {
+  stat.addf("Peers count", "%zu", peers.size());
+  for (const auto & peer : peers) {
+    stat.add(utils::format("Peer [%u]", peer.id), peer.address);
+  }
+
+  if (!is_connected) {
+    // a client link that is (re)connecting
+    stat.summary(1, "not connected");
+  } else if (mav_status.packet_rx_drop_count > stat_last_drop_count) {
     stat.summaryf(
       1, "%d packages dropped since last report",
       mav_status.packet_rx_drop_count - stat_last_drop_count);
@@ -630,7 +742,7 @@ void ROSEndpoint::close()
 
 void ROSEndpoint::send_message(
   const mavlink_message_t * msg, const Framing framing,
-  const std::string & from_frame_id)
+  const std::string & from_frame_id, peer_t peer [[maybe_unused]])
 {
   rcpputils::assert_true(msg, "msg not null");
 

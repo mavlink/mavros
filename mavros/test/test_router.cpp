@@ -61,12 +61,12 @@ public:
   MOCK_METHOD0(open, std::pair<bool, std::string>());
   MOCK_METHOD0(close, void());
 
-  MOCK_METHOD3(
+  MOCK_METHOD4(
     send_message, void(const mavlink_message_t * msg,
-    const Framing framing, const std::string & from_frame_id));
-  MOCK_METHOD2(
+    const Framing framing, const std::string & from_frame_id, peer_t peer));
+  MOCK_METHOD3(
     recv_message, void(const mavlink_message_t * msg,
-    const Framing framing));
+    const Framing framing, peer_t peer));
   MOCK_METHOD1(diag_run, void(diagnostic_updater::DiagnosticStatusWrapper &));
 };
 
@@ -92,7 +92,8 @@ public:
   void send_message(
     const mavlink_message_t * msg [[maybe_unused]],
     const Framing framing [[maybe_unused]],
-    const std::string & from_frame_id [[maybe_unused]]) override
+    const std::string & from_frame_id [[maybe_unused]],
+    peer_t peer [[maybe_unused]]) override
   {
     send_count.fetch_add(1, std::memory_order_relaxed);
   }
@@ -179,6 +180,9 @@ public:
     auto router = std::make_shared<Router>("test_mavros_router");
     router->startup_delay_timer->cancel();
     routers_.push_back(router);
+
+    // tests look endpoints up by id
+    router->id_counter = 1000;
 
     // Call this manually
     router->param_init_once();
@@ -387,12 +391,12 @@ TEST_F(TestRouter, route_fcu_broadcast)
 
   DEFINE_EPS();
 
-  EXPECT_CALL(*fcu1, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*fcu2, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*uas1, send_message(_, fr, _));
-  EXPECT_CALL(*uas2, send_message(_, fr, _));
-  EXPECT_CALL(*gcs1, send_message(_, fr, _));
-  EXPECT_CALL(*gcs2, send_message(_, fr, _));
+  EXPECT_CALL(*fcu1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*fcu2, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*uas1, send_message(_, fr, _, _));
+  EXPECT_CALL(*uas2, send_message(_, fr, _, _));
+  EXPECT_CALL(*gcs1, send_message(_, fr, _, _));
+  EXPECT_CALL(*gcs2, send_message(_, fr, _, _));
 
   router->route_message(fcu1, &hbmsg, fr);
 
@@ -409,12 +413,12 @@ TEST_F(TestRouter, route_uas_broadcast)
 
   DEFINE_EPS();
 
-  EXPECT_CALL(*fcu1, send_message(_, fr, _));
-  EXPECT_CALL(*fcu2, send_message(_, fr, _));
-  EXPECT_CALL(*uas1, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*uas2, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*gcs1, send_message(_, fr, _));
-  EXPECT_CALL(*gcs2, send_message(_, fr, _));
+  EXPECT_CALL(*fcu1, send_message(_, fr, _, _));
+  EXPECT_CALL(*fcu2, send_message(_, fr, _, _));
+  EXPECT_CALL(*uas1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*uas2, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*gcs1, send_message(_, fr, _, _));
+  EXPECT_CALL(*gcs2, send_message(_, fr, _, _));
 
   router->route_message(uas1, &hbmsg, fr);
 
@@ -431,12 +435,12 @@ TEST_F(TestRouter, route_gcs_broadcast)
 
   DEFINE_EPS();
 
-  EXPECT_CALL(*fcu1, send_message(_, fr, _));
-  EXPECT_CALL(*fcu2, send_message(_, fr, _));
-  EXPECT_CALL(*uas1, send_message(_, fr, _));
-  EXPECT_CALL(*uas2, send_message(_, fr, _));
-  EXPECT_CALL(*gcs1, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*gcs2, send_message(_, fr, _)).Times(0);
+  EXPECT_CALL(*fcu1, send_message(_, fr, _, _));
+  EXPECT_CALL(*fcu2, send_message(_, fr, _, _));
+  EXPECT_CALL(*uas1, send_message(_, fr, _, _));
+  EXPECT_CALL(*uas2, send_message(_, fr, _, _));
+  EXPECT_CALL(*gcs1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*gcs2, send_message(_, fr, _, _)).Times(0);
 
   router->route_message(gcs1, &hbmsg, fr);
 
@@ -460,12 +464,12 @@ TEST_F(TestRouter, route_targeted_one_system)
 
   DEFINE_EPS();
 
-  EXPECT_CALL(*fcu1, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*fcu2, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*uas1, send_message(_, fr, _)).Times(1);
-  EXPECT_CALL(*uas2, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*gcs1, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*gcs2, send_message(_, fr, _)).Times(0);
+  EXPECT_CALL(*fcu1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*fcu2, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*uas1, send_message(_, fr, _, _)).Times(1);
+  EXPECT_CALL(*uas2, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*gcs1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*gcs2, send_message(_, fr, _, _)).Times(0);
 
   router->route_message(fcu1, &smmsg, fr);
 
@@ -489,12 +493,12 @@ TEST_F(TestRouter, route_targeted_two_system)
 
   DEFINE_EPS();
 
-  EXPECT_CALL(*fcu1, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*fcu2, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*uas1, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*uas2, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*gcs1, send_message(_, fr, _)).Times(1);
-  EXPECT_CALL(*gcs2, send_message(_, fr, _)).Times(1);
+  EXPECT_CALL(*fcu1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*fcu2, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*uas1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*uas2, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*gcs1, send_message(_, fr, _, _)).Times(1);
+  EXPECT_CALL(*gcs2, send_message(_, fr, _, _)).Times(1);
 
   router->route_message(uas1, &smmsg, fr);
 
@@ -516,12 +520,12 @@ TEST_F(TestRouter, route_targeted_system_component)
 
   DEFINE_EPS();
 
-  EXPECT_CALL(*fcu1, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*fcu2, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*uas1, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*uas2, send_message(_, fr, _)).Times(1);
-  EXPECT_CALL(*gcs1, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*gcs2, send_message(_, fr, _)).Times(0);
+  EXPECT_CALL(*fcu1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*fcu2, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*uas1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*uas2, send_message(_, fr, _, _)).Times(1);
+  EXPECT_CALL(*gcs1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*gcs2, send_message(_, fr, _, _)).Times(0);
 
   router->route_message(fcu1, &pmsg, fr);
 
@@ -545,12 +549,12 @@ TEST_F(TestRouter, route_targeted_miss_falls_back_to_broadcast)
 
   DEFINE_EPS();
 
-  EXPECT_CALL(*fcu1, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*fcu2, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*uas1, send_message(_, fr, _)).Times(1);
-  EXPECT_CALL(*uas2, send_message(_, fr, _)).Times(1);
-  EXPECT_CALL(*gcs1, send_message(_, fr, _)).Times(1);
-  EXPECT_CALL(*gcs2, send_message(_, fr, _)).Times(1);
+  EXPECT_CALL(*fcu1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*fcu2, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*uas1, send_message(_, fr, _, _)).Times(1);
+  EXPECT_CALL(*uas2, send_message(_, fr, _, _)).Times(1);
+  EXPECT_CALL(*gcs1, send_message(_, fr, _, _)).Times(1);
+  EXPECT_CALL(*gcs2, send_message(_, fr, _, _)).Times(1);
 
   router->route_message(fcu1, &smmsg, fr);
 
@@ -582,8 +586,8 @@ TEST_F(TestRouter, route_drops_when_only_same_link_type_exists)
   auto hbmsg = convert_message(hb, 0x0101);
   auto fr = Framing::ok;
 
-  EXPECT_CALL(*fcu1, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*fcu2, send_message(_, fr, _)).Times(0);
+  EXPECT_CALL(*fcu1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*fcu2, send_message(_, fr, _, _)).Times(0);
 
   router->route_message(fcu1, &hbmsg, fr);
 
@@ -611,16 +615,159 @@ TEST_F(TestRouter, route_truncated_target)
 
   DEFINE_EPS();
 
-  EXPECT_CALL(*fcu1, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*fcu2, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*uas1, send_message(_, fr, _));
-  EXPECT_CALL(*uas2, send_message(_, fr, _));
-  EXPECT_CALL(*gcs1, send_message(_, fr, _));
-  EXPECT_CALL(*gcs2, send_message(_, fr, _));
+  EXPECT_CALL(*fcu1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*fcu2, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*uas1, send_message(_, fr, _, _));
+  EXPECT_CALL(*uas2, send_message(_, fr, _, _));
+  EXPECT_CALL(*gcs1, send_message(_, fr, _, _));
+  EXPECT_CALL(*gcs2, send_message(_, fr, _, _));
 
   router->route_message(fcu1, &pmsg, fr);
 
   VERIFY_EPS();
+}
+
+// A targeted message goes to the peer the target was heard from, a broadcast
+// to the endpoint as a whole.
+TEST_F(TestRouter, route_targeted_goes_to_peer)
+{
+  auto router = this->create_node_no_endpoints();
+  auto & endpoints = get_endpoints(router);
+
+  auto make_ep = [router](id_t id, LT type, std::set<addr_t> remotes) {
+      auto ep = std::make_shared<MockEndpoint>();
+      ep->parent = router.get();
+      ep->id = id;
+      ep->link_type = type;
+      ep->url = "mock://ep";
+      ep->remote_addrs = remotes;
+      testing::Mock::AllowLeak(&(*ep));
+      return ep;
+    };
+
+  // a server endpoint with two ground stations behind it, both system 255
+  auto fcu = make_ep(1000, LT::fcu, {0x0000, 0x0100, 0x0101});
+  auto gcs = make_ep(
+    1001, LT::gcs, {
+        0x0000,
+        remote_key(1, 0xFF00), remote_key(1, 0xFFBE),
+        remote_key(2, 0xFF00), remote_key(2, 0xFFBD)});
+  endpoints[fcu->id] = fcu;
+  endpoints[gcs->id] = gcs;
+
+  auto fr = Framing::ok;
+  auto make_ping = [this](uint8_t sys, uint8_t comp) {
+      auto ping = mavlink::common::msg::PING();
+      ping.target_system = sys;
+      ping.target_component = comp;
+      return convert_message(ping, 0x0101);
+    };
+
+  {
+    testing::InSequence seq;
+
+    // to 255.190: only the peer that has that component
+    EXPECT_CALL(*gcs, send_message(_, fr, _, peer_t(1))).Times(1);
+    // to 255.189: the other one
+    EXPECT_CALL(*gcs, send_message(_, fr, _, peer_t(2))).Times(1);
+  }
+
+  auto msg = make_ping(0xFF, 0xBE);
+  router->route_message(fcu, &msg, fr);
+  msg = make_ping(0xFF, 0xBD);
+  router->route_message(fcu, &msg, fr);
+  testing::Mock::VerifyAndClearExpectations(&(*gcs));
+
+  // to system 255, any component: both peers, each once
+  EXPECT_CALL(*gcs, send_message(_, fr, _, peer_t(1))).Times(1);
+  EXPECT_CALL(*gcs, send_message(_, fr, _, peer_t(2))).Times(1);
+  msg = make_ping(0xFF, 0x00);
+  router->route_message(fcu, &msg, fr);
+  testing::Mock::VerifyAndClearExpectations(&(*gcs));
+
+  // broadcast, and a target nobody heard of: the whole endpoint, once
+  EXPECT_CALL(*gcs, send_message(_, fr, _, peer_t(0))).Times(2);
+  auto hb = make_heartbeat();
+  msg = convert_message(hb, 0x0101);
+  router->route_message(fcu, &msg, fr);
+  msg = make_ping(0x42, 0x01);
+  router->route_message(fcu, &msg, fr);
+  testing::Mock::VerifyAndClearExpectations(&(*gcs));
+
+  // nothing goes back to the endpoint a message came from, whichever its peer
+  EXPECT_CALL(*gcs, send_message(_, _, _, _)).Times(0);
+  EXPECT_CALL(*fcu, send_message(_, fr, _, peer_t(0))).Times(1);
+  msg = convert_message(hb, 0xFFBE);
+  router->route_message(gcs, &msg, fr);
+}
+
+// Remote addresses are remembered per peer, only from valid frames, and are
+// gone together with the peer.
+TEST_F(TestRouter, endpoint_learns_remotes_per_peer)
+{
+  auto router = create_node_no_endpoints();
+
+  router->set_parameters(
+    std::vector<rclcpp::Parameter>{
+        rclcpp::Parameter("uas_urls", std::vector<std::string>{"/uas1"})
+      });
+
+  Endpoint::SharedPtr ep = get_endpoints(router)[1000];
+  ASSERT_TRUE(ep);
+
+  auto has = [&ep](addr_t key) {
+      std::shared_lock<std::shared_mutex> lock(ep->remote_addrs_mutex);
+      return ep->remote_addrs.count(key) != 0;
+    };
+
+  auto hb = make_heartbeat();
+  auto from_1_191 = convert_message(hb, 0x01BF);
+  auto from_2_1 = convert_message(hb, 0x0201);
+  auto from_7_7 = convert_message(hb, 0x0707);
+  auto from_0_0 = convert_message(hb, 0x0000);
+
+  ep->Endpoint::recv_message(&from_1_191, Framing::ok, 3);
+  ep->Endpoint::recv_message(&from_2_1, Framing::ok, 4);
+  ep->Endpoint::recv_message(&from_2_1, Framing::ok);
+
+  EXPECT_TRUE(has(remote_key(3, 0x0100)));
+  EXPECT_TRUE(has(remote_key(3, 0x01BF)));
+  EXPECT_TRUE(has(remote_key(4, 0x0200)));
+  EXPECT_TRUE(has(remote_key(4, 0x0201)));
+  // without a peer the key is the address itself
+  EXPECT_TRUE(has(0x0200));
+  EXPECT_TRUE(has(0x0201));
+  EXPECT_FALSE(has(0x0100));
+
+  // a frame that failed its checks teaches nothing, nor does system 0
+  ep->Endpoint::recv_message(&from_7_7, Framing::bad_crc, 3);
+  ep->Endpoint::recv_message(&from_7_7, Framing::bad_signature, 3);
+  ep->Endpoint::recv_message(&from_0_0, Framing::ok, 3);
+  EXPECT_FALSE(has(remote_key(3, 0x0700)));
+  EXPECT_FALSE(has(remote_key(3, 0x0707)));
+  EXPECT_FALSE(has(remote_key(3, 0x0000)));
+  // they were routed all the same
+  EXPECT_EQ(size_t(6), get_stat_msg_routed(router));
+
+  // stale sweep works on the keys: peer 4 keeps talking, peer 3 does not
+  run_clear_stale_remote_addrs(router);
+  ep->Endpoint::recv_message(&from_2_1, Framing::ok, 4);
+  run_clear_stale_remote_addrs(router);
+  EXPECT_FALSE(has(remote_key(3, 0x0100)));
+  EXPECT_FALSE(has(remote_key(3, 0x01BF)));
+  EXPECT_TRUE(has(remote_key(4, 0x0200)));
+  EXPECT_TRUE(has(remote_key(4, 0x0201)));
+
+  // the peer is gone: so is everything heard from it, and nothing else
+  ep->peer_closed(4);
+  EXPECT_FALSE(has(remote_key(4, 0x0200)));
+  EXPECT_FALSE(has(remote_key(4, 0x0201)));
+  EXPECT_TRUE(has(0x0000));
+
+  ep->Endpoint::recv_message(&from_2_1, Framing::ok);
+  EXPECT_TRUE(has(0x0201));
+  ep->peer_closed(0);
+  EXPECT_TRUE(has(0x0201));
 }
 
 TEST_F(TestRouter, convert_zero_fills_tail)
@@ -667,7 +814,7 @@ TEST_F(TestRouter, endpoint_recv_message)
   auto hbmsg = convert_message(hb, 0x01BF);
   auto fr = Framing::ok;
 
-  uas1->recv_message(&hbmsg, fr);
+  uas1->recv_message(&hbmsg, fr, 0);
 
   ASSERT_EQ(uas1->stale_addrs.end(), uas1->stale_addrs.find(0x0100));
   ASSERT_EQ(uas1->stale_addrs.end(), uas1->stale_addrs.find(0x01BF));
@@ -822,14 +969,14 @@ TEST_F(TestRouter, uas_recv_message)
 
   DEFINE_EPS();
 
-  EXPECT_CALL(*fcu1, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*fcu2, send_message(_, fr, _)).Times(1);
-  EXPECT_CALL(*uas1, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*uas2, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*gcs1, send_message(_, fr, _)).Times(0);
-  EXPECT_CALL(*gcs2, send_message(_, fr, _)).Times(0);
+  EXPECT_CALL(*fcu1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*fcu2, send_message(_, fr, _, _)).Times(1);
+  EXPECT_CALL(*uas1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*uas2, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*gcs1, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*gcs2, send_message(_, fr, _, _)).Times(0);
 
-  EXPECT_CALL(*uas1, recv_message(_, fr));
+  EXPECT_CALL(*uas1, recv_message(_, fr, _));
 
   rclcpp::executors::MultiThreadedExecutor exec;
   exec.add_node(router);
