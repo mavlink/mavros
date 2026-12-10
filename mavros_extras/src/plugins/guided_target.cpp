@@ -14,6 +14,9 @@
  * @{
  */
 
+#include <cmath>
+#include <mutex>
+#include <optional>
 #include <string>
 
 #include <GeographicLib/Geocentric.hpp>
@@ -49,9 +52,7 @@ public:
   EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 
   explicit GuidedTargetPlugin(plugin::UASPtr uas_)
-  : Plugin(uas_, "guided_target"),
-    is_map_init(false),
-    prev()
+  : Plugin(uas_, "guided_target")
   {
     enable_node_watch_parameters();
 
@@ -59,6 +60,7 @@ public:
     //! Frame id used for the published target.
     node_declare_and_watch_parameter(
       "frame_id", "map", [&](const rclcpp::Parameter & p) {
+        std::lock_guard<std::mutex> lock(mutex);
         frame_id = p.as_string();
       });
 
@@ -91,18 +93,21 @@ private:
   //! global origin LLA
   rclcpp::Subscription<geographic_msgs::msg::GeoPointStamped>::SharedPtr gp_origin_sub;
 
-  Eigen::Vector3d current_gps;          //!< geodetic coordinates LLA
+  //! Map origin in both representations
+  struct Origin
+  {
+    Eigen::Vector3d lla;        //!< origin of map frame [deg, deg, m]
+    Eigen::Vector3d ecef;       //!< geocentric origin [m]
+  };
 
-  Eigen::Vector3d map_origin {};        //!< origin of map frame [lla]
-  Eigen::Vector3d ecef_origin {};       //!< geocentric origin [m]
-
-  //! old time gps time stamp in [ms], to check if new gps msg is received
-  uint32_t old_gps_stamp = 0;
-
+  //! Guards the state below: the origin and frame_id are written from the
+  //! plugin node callbacks, the MAVLink handler runs on another thread.
+  std::mutex mutex;
+  std::optional<Origin> origin;
   std::string frame_id;
-  bool is_map_init;
 
-  Eigen::Vector2d prev;
+  //! last published target, to publish only changes (handler thread only)
+  std::optional<Eigen::Vector2d> prev;
 
   /* -*- mid-level helpers -*- */
 
@@ -111,22 +116,31 @@ private:
    */
   void gp_origin_cb(const geographic_msgs::msg::GeoPointStamped::ConstSharedPtr msg)
   {
-    ecef_origin = {msg->position.latitude, msg->position.longitude, msg->position.altitude};
-    /**
-         * @brief Conversion from ECEF (Earth-Centered, Earth-Fixed) to geodetic coordinates (LLA)
-        */
-    GeographicLib::Geocentric earth(GeographicLib::Constants::WGS84_a(),
-      GeographicLib::Constants::WGS84_f());
-    try {
-      earth.Reverse(
-        ecef_origin.x(), ecef_origin.y(), ecef_origin.z(),
-        map_origin.x(), map_origin.y(), map_origin.z());
-    } catch (const std::exception & e) {
-      RCLCPP_WARN_STREAM(get_logger(), "setpoint: Caught exception: " << e.what() << std::endl);
+    // global_position/gp_origin carries geodetic coordinates: degrees and meters
+    // above the ellipsoid. Keep them as the ENU reference and derive ECEF.
+    const Eigen::Vector3d lla(
+      msg->position.latitude, msg->position.longitude, msg->position.altitude);
+    if (!lla.allFinite() || std::abs(lla.x()) > 90.0 || std::abs(lla.y()) > 180.0) {
+      RCLCPP_WARN(get_logger(), "GT: invalid global origin ignored");
       return;
     }
 
-    is_map_init = true;
+    Origin new_origin;
+    new_origin.lla = lla;
+
+    GeographicLib::Geocentric earth(GeographicLib::Constants::WGS84_a(),
+      GeographicLib::Constants::WGS84_f());
+    try {
+      earth.Forward(
+        lla.x(), lla.y(), lla.z(),
+        new_origin.ecef.x(), new_origin.ecef.y(), new_origin.ecef.z());
+    } catch (const std::exception & e) {
+      RCLCPP_WARN_STREAM(get_logger(), "GT: Caught exception: " << e.what());
+      return;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex);
+    origin = new_origin;
   }
 
 
@@ -146,13 +160,31 @@ private:
 
     /* check if type_mask field ignores position*/
     if ((position_target.type_mask & (GPT::IGNORE_LATITUDE | GPT::IGNORE_LONGITUDE)) > 0) {
-      RCLCPP_WARN(lg, "lat and/or lon ignored");
+      RCLCPP_WARN_THROTTLE(lg, *get_clock(), 10000, "GT: lat and/or lon ignored");
       return;
     }
 
-    /* check origin has been set */
-    if (!is_map_init) {
-      RCLCPP_WARN(lg, "PositionTargetGlobal failed because no origin");
+    const double lat = position_target.lat_int / 1E7;
+    const double lon = position_target.lon_int / 1E7;
+    if (std::abs(lat) > 90.0 || std::abs(lon) > 180.0) {
+      RCLCPP_WARN_THROTTLE(lg, *get_clock(), 10000, "GT: target lat/lon out of range");
+      return;
+    }
+
+    Origin map_origin;
+    std::string pose_frame_id;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+
+      /* check origin has been set */
+      if (!origin) {
+        RCLCPP_WARN_THROTTLE(
+          lg, *get_clock(), 10000, "GT: PositionTargetGlobal dropped because no origin");
+        return;
+      }
+
+      map_origin = *origin;
+      pose_frame_id = frame_id;
     }
 
     /* convert lat/lon target to ECEF */
@@ -160,8 +192,11 @@ private:
     GeographicLib::Geocentric earth(GeographicLib::Constants::WGS84_a(),
       GeographicLib::Constants::WGS84_f());
     try {
+      // Only the horizontal position is published (z is forced to zero below)
+      // and the datum of the target altitude depends on its coordinate frame,
+      // so place the target at the origin altitude.
       earth.Forward(
-        position_target.lat_int / 1E7, position_target.lon_int / 1E7, position_target.alt / 1E3,
+        lat, lon, map_origin.lla.z(),
         pos_target_ecef.x(), pos_target_ecef.y(), pos_target_ecef.z());
     } catch (const std::exception & e) {
       RCLCPP_WARN_STREAM(lg, "Caught exception: " << e.what() << std::endl);
@@ -170,21 +205,21 @@ private:
 
     /* create position target PoseStamped message */
     auto pose = geometry_msgs::msg::PoseStamped();
-    pose.header = uas->synchronized_header(frame_id, position_target.time_boot_ms);
+    pose.header = uas->synchronized_header(pose_frame_id, position_target.time_boot_ms);
     pose.pose.orientation.w = 1.0;              // unit quaternion with no rotation
 
     /* convert ECEF target to ENU */
-    const Eigen::Vector3d local_ecef = pos_target_ecef - ecef_origin;
-    pose.pose.position = tf2::toMsg(ftf::transform_frame_ecef_enu(local_ecef, map_origin));
+    const Eigen::Vector3d local_ecef = pos_target_ecef - map_origin.ecef;
+    pose.pose.position = tf2::toMsg(ftf::transform_frame_ecef_enu(local_ecef, map_origin.lla));
     pose.pose.position.z = 0.0;                 // force z-axis to zero
 
     /* publish target */
-    if (pose.pose.position.x != prev.x() || pose.pose.position.y != prev.y()) {
+    const Eigen::Vector2d target(pose.pose.position.x, pose.pose.position.y);
+    if (!prev || target != *prev) {
       setpointg_pub->publish(pose);
     }
 
-    prev.x() = pose.pose.position.x;
-    prev.y() = pose.pose.position.y;
+    prev = target;
   }
 };
 }       // namespace extra_plugins

@@ -1232,7 +1232,7 @@
       {
         "name": "/move_base_simple/goal",
         "type_name": "geometry_msgs::msg::PoseStamped",
-        "line": 68,
+        "line": 70,
         "description": "Publish guided target from MAVLink POSITION_TARGET_GLOBAL_INT.",
         "qos": {
           "kind": "inline",
@@ -1244,7 +1244,7 @@
       {
         "name": "global_position/gp_origin",
         "type_name": "geographic_msgs::msg::GeoPointStamped",
-        "line": 75,
+        "line": 77,
         "description": "Subscribe to global position origin (map origin).",
         "qos": {
           "kind": "named",
@@ -1258,7 +1258,7 @@
       {
         "name": "frame_id",
         "type_name": "string",
-        "line": 60,
+        "line": 61,
         "default_value": "\"map\"",
         "description": "frame params: Frame id used for the published target."
       }
@@ -1270,7 +1270,7 @@
         "message_name": "POSITION_TARGET_GLOBAL_INT",
         "msg_id_expr": "mavlink::common::msg::POSITION_TARGET_GLOBAL_INT::MSG_ID",
         "dialect": "common",
-        "line": 139,
+        "line": 153,
         "msg_id": 87
       }
     ],

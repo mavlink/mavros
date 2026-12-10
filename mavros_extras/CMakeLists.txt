@@ -288,6 +288,8 @@ if(BUILD_TESTING)
       test/test_gps_rtk_timestamp.cpp)
     mavros_extras_add_plugin_test(mavros-extras-plugin-sim-state-frames
       test/test_sim_state_frames.cpp)
+    mavros_extras_add_plugin_test(mavros-extras-plugin-guided-target
+      test/test_guided_target.cpp)
   else()
     message(STATUS "mavros test helpers not found, skipping mavros_extras plugin tests")
   endif()
