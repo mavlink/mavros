@@ -28,6 +28,7 @@
   <depend>asio</depend>
   <depend>mavlink</depend>
   <depend>libconsole-bridge-dev</depend>
+  <depend>libssl-dev</depend>
   <build_depend>python3-empy</build_depend>
 
   <test_depend>ament_cmake_google_benchmark</test_depend>

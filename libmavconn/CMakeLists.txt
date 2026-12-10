@@ -48,11 +48,26 @@ add_library(mavconn SHARED
   src/interface.cpp
   src/serial.cpp
   src/tcp.cpp
+  src/tls.cpp
   src/udp.cpp
+  src/ws.cpp
 )
 target_link_libraries(mavconn PUBLIC
   console_bridge::console_bridge
 )
+
+# TLS for wss:// links is optional: without OpenSSL those URLs are rejected.
+option(MAVCONN_ENABLE_TLS "Build TLS (wss://) support if OpenSSL is available" ON)
+if(MAVCONN_ENABLE_TLS)
+  find_package(OpenSSL QUIET)
+endif()
+if(MAVCONN_ENABLE_TLS AND OpenSSL_FOUND)
+  message(STATUS "libmavconn: TLS support enabled (OpenSSL ${OPENSSL_VERSION})")
+  target_compile_definitions(mavconn PRIVATE MAVCONN_HAVE_TLS)
+  target_link_libraries(mavconn PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+else()
+  message(STATUS "libmavconn: TLS support disabled")
+endif()
 
 # Use em_expand macros to generate source files
 em_expand(${CMAKE_CURRENT_SOURCE_DIR}/mavlink.context.py.in
@@ -113,6 +128,11 @@ if(BUILD_TESTING)
     mavconn
     console_bridge::console_bridge
   )
+  if(MAVCONN_ENABLE_TLS AND OpenSSL_FOUND)
+    # the wss:// tests make their own certificate
+    target_compile_definitions(test_mavconn PRIVATE MAVCONN_TEST_HAVE_OPENSSL)
+    target_link_libraries(test_mavconn OpenSSL::SSL OpenSSL::Crypto)
+  endif()
 
   find_package(ament_cmake_google_benchmark REQUIRED)
   # Standalone transport pair benchmark (udp/tcp). Not registered as a CI test:

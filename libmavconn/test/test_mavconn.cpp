@@ -21,18 +21,32 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include "mavconn/interface.hpp"
 #include "mavconn/serial.hpp"
 #include "mavconn/tcp.hpp"
 #include "mavconn/thread_utils.hpp"
 #include "mavconn/udp.hpp"
+#include "../src/stream.hpp"
+#include "../src/ws.hpp"
+
+#ifdef MAVCONN_TEST_HAVE_OPENSSL
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/rsa.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
+#endif
 
 using namespace mavconn; // NOLINT
 using mavlink_message_t = mavlink::mavlink_message_t;
@@ -320,6 +334,222 @@ TEST(IO_THREAD, udp_close_from_callback_does_not_deadlock)
   echo->close();
 }
 
+//! Serialized HEARTBEAT frame, as a peer that is not a MAVConn link would send it.
+static std::vector<uint8_t> heartbeat_frame(uint8_t sysid = 55)
+{
+  mavlink::common::msg::HEARTBEAT hb = {};
+  mavlink::mavlink_message_t msg;
+  mavlink::MsgMap map(msg);
+  mavlink::mavlink_status_t status {};
+
+  auto mi = hb.get_message_info();
+  hb.serialize(map);
+  mavlink::mavlink_finalize_message_buffer(
+    &msg, sysid, 1, &status, mi.min_length, mi.length, mi.crc_extra);
+
+  std::vector<uint8_t> buf(MAVLINK_MAX_PACKET_LEN);
+  buf.resize(mavlink::mavlink_msg_to_send_buffer(buf.data(), &msg));
+  return buf;
+}
+
+static bool wait_until(
+  const std::function<bool()> & pred,
+  std::chrono::milliseconds timeout = std::chrono::seconds(2))
+{
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (!pred()) {
+    if (std::chrono::steady_clock::now() > deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return true;
+}
+
+//! Plain UDP socket on loopback, to send whatever bytes a test needs.
+class RawUDP
+{
+public:
+  RawUDP()
+  : socket(io, asio::ip::udp::endpoint(asio::ip::address_v4::loopback(), 0))
+  {}
+
+  void send_to(uint16_t port, const std::vector<uint8_t> & data)
+  {
+    socket.send_to(
+      asio::buffer(data),
+      asio::ip::udp::endpoint(asio::ip::address_v4::loopback(), port));
+  }
+
+  //! Number of datagrams waiting in the socket.
+  size_t received()
+  {
+    size_t count = 0;
+    std::array<uint8_t, 2048> buf;
+    asio::ip::udp::endpoint from;
+    asio::error_code ec;
+
+    socket.non_blocking(true);
+    while (socket.receive_from(asio::buffer(buf), from, 0, ec) > 0 && !ec) {
+      count++;
+    }
+    return count;
+  }
+
+  std::string endpoint()
+  {
+    return "127.0.0.1:" + std::to_string(socket.local_endpoint().port());
+  }
+
+private:
+  asio::io_context io;
+  asio::ip::udp::socket socket;
+};
+
+// A new sender is added next to the remotes already known. It used to replace
+// them: one datagram from anywhere redirected all outgoing traffic.
+TEST(UDP_REMOTES, second_sender_does_not_replace_first)
+{
+  std::atomic<int> server_rx {0}, first_rx {0}, second_rx {0};
+
+  auto server = std::make_shared<MAVConnUDP>(42, 200, "0.0.0.0", 45050);
+  server->connect([&](const mavlink_message_t *, const Framing) {server_rx++;});
+
+  auto first = std::make_shared<MAVConnUDP>(44, 200, "0.0.0.0", 45051, "localhost", 45050);
+  first->connect([&](const mavlink_message_t *, const Framing) {first_rx++;});
+  auto second = std::make_shared<MAVConnUDP>(45, 200, "0.0.0.0", 45052, "localhost", 45050);
+  second->connect([&](const mavlink_message_t *, const Framing) {second_rx++;});
+
+  send_heartbeat(first.get());
+  ASSERT_TRUE(wait_until([&]() {return server_rx >= 1;}));
+  send_heartbeat(second.get());
+  ASSERT_TRUE(wait_until([&]() {return server_rx >= 2;}));
+
+  EXPECT_EQ(server->get_remote_endpoints().size(), 2u);
+
+  send_heartbeat(server.get());
+  EXPECT_TRUE(wait_until([&]() {return first_rx >= 1 && second_rx >= 1;}));
+
+  server->close();
+  first->close();
+  second->close();
+}
+
+// Bytes that are not a valid frame do not make the sender a destination, and
+// do not disturb the remote given in the URL.
+TEST(UDP_REMOTES, junk_does_not_add_remote)
+{
+  std::atomic<int> server_rx {0}, server_bad {0}, peer_rx {0};
+
+  auto server = std::make_shared<MAVConnUDP>(42, 200, "0.0.0.0", 45053, "localhost", 45054);
+  server->connect(
+    [&](const mavlink_message_t *, const Framing framing) {
+      if (framing == Framing::ok) {
+        server_rx++;
+      } else {
+        server_bad++;
+      }
+    });
+  auto peer = std::make_shared<MAVConnUDP>(44, 200, "0.0.0.0", 45054, "localhost", 45053);
+  peer->connect([&](const mavlink_message_t *, const Framing) {peer_rx++;});
+
+  RawUDP stranger;
+  auto bad_crc = heartbeat_frame();
+  bad_crc[bad_crc.size() - 1] ^= 0xff;
+
+  stranger.send_to(45053, {0x00});
+  stranger.send_to(45053, std::vector<uint8_t>(50, 0xa5));
+  stranger.send_to(45053, bad_crc);
+
+  // The stranger's datagrams are processed before the peer's one that follows.
+  send_heartbeat(peer.get());
+  ASSERT_TRUE(wait_until([&]() {return server_rx >= 1;}));
+  EXPECT_EQ(server_rx, 1);
+  // the frame with a broken checksum is still reported, marked as such
+  EXPECT_EQ(server_bad, 1);
+
+  auto remotes = server->get_remote_endpoints();
+  ASSERT_EQ(remotes.size(), 1u);
+  EXPECT_EQ(remotes[0], "127.0.0.1:45054");
+
+  send_heartbeat(server.get());
+  EXPECT_TRUE(wait_until([&]() {return peer_rx >= 1;}));
+  EXPECT_EQ(stranger.received(), 0u);
+
+  // A valid frame is what it takes to be added.
+  stranger.send_to(45053, heartbeat_frame());
+  ASSERT_TRUE(wait_until([&]() {return server_rx >= 2;}));
+  remotes = server->get_remote_endpoints();
+  ASSERT_EQ(remotes.size(), 2u);
+  EXPECT_EQ(remotes[1], stranger.endpoint());
+
+  send_heartbeat(server.get());
+  EXPECT_TRUE(wait_until([&]() {return stranger.received() >= 1;}));
+  EXPECT_TRUE(wait_until([&]() {return peer_rx >= 2;}));
+
+  server->close();
+  peer->close();
+}
+
+// Peers may pack several frames into one datagram. The receive buffer used to
+// hold one frame only, the rest of the datagram was lost.
+TEST(UDP_REMOTES, datagram_with_many_frames)
+{
+  std::atomic<int> server_rx {0};
+
+  auto server = std::make_shared<MAVConnUDP>(42, 200, "0.0.0.0", 45055);
+  server->connect(
+    [&](const mavlink_message_t *, const Framing framing) {
+      if (framing == Framing::ok) {
+        server_rx++;
+      }
+    });
+
+  const auto frame = heartbeat_frame();
+  std::vector<uint8_t> datagram;
+  for (int i = 0; i < 40; i++) {
+    datagram.insert(datagram.end(), frame.begin(), frame.end());
+  }
+  ASSERT_GT(datagram.size(), 512u);
+
+  RawUDP sender;
+  sender.send_to(45055, datagram);
+
+  EXPECT_TRUE(wait_until([&]() {return server_rx >= 40;}));
+  EXPECT_EQ(server_rx, 40);
+
+  server->close();
+}
+
+// The number of learned remotes is bounded, and talking peers are not evicted.
+TEST(UDP_REMOTES, remote_table_is_bounded)
+{
+  std::atomic<int> server_rx {0};
+
+  auto server = std::make_shared<MAVConnUDP>(42, 200, "0.0.0.0", 45056);
+  server->connect([&](const mavlink_message_t *, const Framing) {server_rx++;});
+
+  const int limit = MAVConnUDP::MAX_REMOTES;
+  std::vector<std::unique_ptr<RawUDP>> senders;
+  for (int i = 0; i < limit + 4; i++) {
+    senders.push_back(std::make_unique<RawUDP>());
+    senders.back()->send_to(45056, heartbeat_frame(100 + i));
+    // keep the order: the first ones in are the ones that stay
+    ASSERT_TRUE(wait_until([&]() {return server_rx >= std::min(i + 1, limit);}));
+  }
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_EQ(server_rx, limit);
+  EXPECT_EQ(server->get_remote_endpoints().size(), static_cast<size_t>(limit));
+
+  send_heartbeat(server.get());
+  EXPECT_TRUE(wait_until([&]() {return senders.front()->received() >= 1;}));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_EQ(senders.back()->received(), 0u);
+
+  server->close();
+}
+
 class TCP : public UDP
 {
 };
@@ -344,12 +574,23 @@ TEST_F(TCP, bind_error)
   conns[0]->close();
 }
 
+// A server that is not there is not an error: the client keeps trying.
 TEST_F(TCP, connect_error)
 {
   MAVConnInterface::Ptr client;
-  ASSERT_THROW(
-    client = std::make_shared<MAVConnTCPClient>(42, 200, "localhost", 57666),
-    DeviceError);
+  ASSERT_NO_THROW(client = std::make_shared<MAVConnTCPClient>(42, 200, "localhost", 57666));
+  client->connect(MAVConnInterface::ReceivedCb());
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  EXPECT_TRUE(client->is_open());
+  EXPECT_FALSE(client->is_connected());
+  EXPECT_TRUE(client->get_peers().empty());
+
+  // nowhere to send to: dropped, not thrown
+  EXPECT_NO_THROW(send_heartbeat(client.get()));
+
+  client->close();
+  EXPECT_FALSE(client->is_open());
 }
 
 TEST_F(TCP, send_message)
@@ -374,6 +615,7 @@ TEST_F(TCP, send_message)
     });
 
   // wait echo
+  ASSERT_TRUE(wait_until([&]() {return client->is_connected();}));
   send_heartbeat(client.get());
   send_heartbeat(client.get());
   EXPECT_TRUE(wait_one());
@@ -381,6 +623,134 @@ TEST_F(TCP, send_message)
 
   client->close();
   echo_server->close();
+}
+
+// The client connects when the server appears, notices when it goes away,
+// and connects again when it is back.
+TEST_F(TCP, client_follows_server_restarts)
+{
+  std::atomic<int> opened {0}, closed {0}, server_rx {0};
+
+  auto client = std::make_shared<MAVConnTCPClient>(44, 200, "localhost", 57608);
+  client->peer_event_cb = [&](PeerId peer, PeerEvent event) {
+      EXPECT_EQ(peer, PEER_ANY);
+      if (event == PeerEvent::opened) {
+        opened++;
+      } else {
+        closed++;
+      }
+    };
+  client->connect(MAVConnInterface::ReceivedCb());
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_FALSE(client->is_connected());
+
+  for (int round = 1; round <= 2; round++) {
+    auto server = std::make_shared<MAVConnTCPServer>(42, 200, "0.0.0.0", 57608);
+    server->connect([&](const mavlink_message_t *, const Framing) {server_rx++;});
+
+    // the retry delay grows up to a few seconds here
+    ASSERT_TRUE(
+      wait_until([&]() {return client->is_connected();}, std::chrono::seconds(10)));
+    EXPECT_EQ(opened, round);
+
+    send_heartbeat(client.get());
+    EXPECT_TRUE(wait_until([&]() {return server_rx >= round;}));
+
+    server->close();
+    ASSERT_TRUE(wait_until([&]() {return !client->is_connected();}));
+    EXPECT_TRUE(wait_until([&]() {return closed >= round;}));
+    EXPECT_TRUE(client->is_open());
+  }
+
+  client->close();
+}
+
+// Every accepted client is a peer: it can be addressed alone, and the server
+// tells when it comes and goes.
+TEST_F(TCP, server_clients_are_peers)
+{
+  std::mutex mtx;
+  std::vector<PeerId> opened, closed, rx_from;
+  std::atomic<int> rx1 {0}, rx2 {0};
+
+  auto server = std::make_shared<MAVConnTCPServer>(42, 200, "0.0.0.0", 57609);
+  server->peer_event_cb = [&](PeerId peer, PeerEvent event) {
+      std::lock_guard<std::mutex> lock(mtx);
+      (event == PeerEvent::opened ? opened : closed).push_back(peer);
+    };
+  server->peer_message_received_cb =
+    [&](PeerId peer, const mavlink_message_t *, const Framing) {
+      std::lock_guard<std::mutex> lock(mtx);
+      rx_from.push_back(peer);
+    };
+  server->connect(MAVConnInterface::ReceivedCb());
+
+  auto count = [&](std::vector<PeerId> & v) {
+      std::lock_guard<std::mutex> lock(mtx);
+      return v.size();
+    };
+
+  auto client1 = std::make_shared<MAVConnTCPClient>(44, 200, "localhost", 57609);
+  client1->connect([&](const mavlink_message_t *, const Framing) {rx1++;});
+  ASSERT_TRUE(wait_until([&]() {return count(opened) == 1;}));
+
+  auto client2 = std::make_shared<MAVConnTCPClient>(45, 200, "localhost", 57609);
+  client2->connect([&](const mavlink_message_t *, const Framing) {rx2++;});
+  ASSERT_TRUE(wait_until([&]() {return count(opened) == 2;}));
+
+  PeerId peer1, peer2;
+  {
+    std::lock_guard<std::mutex> lock(mtx);
+    peer1 = opened[0];
+    peer2 = opened[1];
+  }
+  EXPECT_NE(peer1, PEER_ANY);
+  EXPECT_NE(peer2, PEER_ANY);
+  EXPECT_NE(peer1, peer2);
+  EXPECT_EQ(server->get_peers().size(), 2u);
+
+  // messages are attributed to the client they came from
+  ASSERT_TRUE(wait_until([&]() {return client2->is_connected();}));
+  send_heartbeat(client2.get());
+  ASSERT_TRUE(wait_until([&]() {return count(rx_from) == 1;}));
+  {
+    std::lock_guard<std::mutex> lock(mtx);
+    EXPECT_EQ(rx_from[0], peer2);
+  }
+
+  mavlink::common::msg::HEARTBEAT hb = {};
+  mavlink::mavlink_message_t msg;
+  mavlink::MsgMap map(msg);
+  mavlink::mavlink_status_t status {};
+  auto mi = hb.get_message_info();
+  hb.serialize(map);
+  mavlink::mavlink_finalize_message_buffer(
+    &msg, 1, 1, &status, mi.min_length, mi.length, mi.crc_extra);
+
+  // to one peer
+  server->send_message_to(peer1, &msg);
+  ASSERT_TRUE(wait_until([&]() {return rx1 == 1;}));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_EQ(rx2, 0);
+
+  // to all of them
+  server->send_message_to(PEER_ANY, &msg);
+  EXPECT_TRUE(wait_until([&]() {return rx1 == 2 && rx2 == 1;}));
+
+  // to nobody
+  EXPECT_NO_THROW(server->send_message_to(PeerId(peer1 + peer2 + 1), &msg));
+
+  client1->close();
+  ASSERT_TRUE(wait_until([&]() {return count(closed) == 1;}));
+  {
+    std::lock_guard<std::mutex> lock(mtx);
+    EXPECT_EQ(closed[0], peer1);
+  }
+  EXPECT_EQ(server->get_peers().size(), 1u);
+
+  client2->close();
+  server->close();
 }
 
 TEST_F(TCP, client_reconnect)
@@ -420,6 +790,686 @@ TEST_F(TCP, client_reconnect)
     client2->close();
   }
   echo_server->close();
+}
+
+// UDP remotes are peers too: fixed from the URL, or learned and droppable.
+TEST(UDP_REMOTES, remotes_are_peers)
+{
+  std::mutex mtx;
+  std::vector<PeerId> opened, closed, rx_from;
+  std::atomic<int> fixed_rx {0};
+
+  auto server = std::make_shared<MAVConnUDP>(42, 200, "0.0.0.0", 45060, "localhost", 45061);
+  server->peer_event_cb = [&](PeerId peer, PeerEvent event) {
+      std::lock_guard<std::mutex> lock(mtx);
+      (event == PeerEvent::opened ? opened : closed).push_back(peer);
+    };
+  server->peer_message_received_cb =
+    [&](PeerId peer, const mavlink_message_t *, const Framing) {
+      std::lock_guard<std::mutex> lock(mtx);
+      rx_from.push_back(peer);
+    };
+  server->connect(MAVConnInterface::ReceivedCb());
+
+  auto count = [&](std::vector<PeerId> & v) {
+      std::lock_guard<std::mutex> lock(mtx);
+      return v.size();
+    };
+
+  auto fixed = std::make_shared<MAVConnUDP>(44, 200, "0.0.0.0", 45061, "localhost", 45060);
+  fixed->connect([&](const mavlink_message_t *, const Framing) {fixed_rx++;});
+
+  // the remote from the URL is a peer from the start
+  auto peers = server->get_peers();
+  ASSERT_EQ(peers.size(), 1u);
+  EXPECT_TRUE(peers[0].fixed);
+  const PeerId fixed_id = peers[0].id;
+  EXPECT_NE(fixed_id, PEER_ANY);
+  EXPECT_EQ(count(opened), 1u);
+
+  RawUDP learned;
+  learned.send_to(45060, heartbeat_frame());
+  ASSERT_TRUE(wait_until([&]() {return count(rx_from) == 1;}));
+
+  peers = server->get_peers();
+  ASSERT_EQ(peers.size(), 2u);
+  EXPECT_FALSE(peers[1].fixed);
+  EXPECT_EQ(peers[1].address, learned.endpoint());
+  const PeerId learned_id = peers[1].id;
+  {
+    std::lock_guard<std::mutex> lock(mtx);
+    EXPECT_EQ(rx_from[0], learned_id);
+    ASSERT_EQ(opened.size(), 2u);
+    EXPECT_EQ(opened[1], learned_id);
+  }
+
+  mavlink::common::msg::HEARTBEAT hb = {};
+  mavlink::mavlink_message_t msg;
+  mavlink::MsgMap map(msg);
+  mavlink::mavlink_status_t status {};
+  auto mi = hb.get_message_info();
+  hb.serialize(map);
+  mavlink::mavlink_finalize_message_buffer(
+    &msg, 1, 1, &status, mi.min_length, mi.length, mi.crc_extra);
+
+  // to the learned peer only
+  server->send_message_to(learned_id, &msg);
+  EXPECT_TRUE(wait_until([&]() {return learned.received() == 1;}));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_EQ(fixed_rx, 0);
+
+  // to the fixed peer only
+  server->send_message_to(fixed_id, &msg);
+  EXPECT_TRUE(wait_until([&]() {return fixed_rx == 1;}));
+  EXPECT_EQ(learned.received(), 0u);
+
+  // a fixed peer cannot be dropped, a learned one can
+  server->drop_peer(fixed_id);
+  EXPECT_EQ(server->get_peers().size(), 2u);
+  server->drop_peer(learned_id);
+  EXPECT_EQ(server->get_peers().size(), 1u);
+  {
+    std::lock_guard<std::mutex> lock(mtx);
+    ASSERT_EQ(closed.size(), 1u);
+    EXPECT_EQ(closed[0], learned_id);
+  }
+
+  server->send_message_to(learned_id, &msg);
+  server->send_message_to(PEER_ANY, &msg);
+  EXPECT_TRUE(wait_until([&]() {return fixed_rx == 2;}));
+  EXPECT_EQ(learned.received(), 0u);
+
+  // it comes back as a new peer when it talks again
+  learned.send_to(45060, heartbeat_frame());
+  ASSERT_TRUE(wait_until([&]() {return count(opened) == 3;}));
+  EXPECT_EQ(server->get_peers().size(), 2u);
+
+  server->close();
+  fixed->close();
+}
+
+/* -*- WebSocket -*- */
+
+TEST(WS, handshake_key)
+{
+  // the example of RFC 6455, section 1.3
+  EXPECT_EQ(ws::accept_key("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+
+  EXPECT_EQ(ws::base64_encode(reinterpret_cast<const uint8_t *>("f"), 1), "Zg==");
+  EXPECT_EQ(ws::base64_encode(reinterpret_cast<const uint8_t *>("fo"), 2), "Zm8=");
+  EXPECT_EQ(ws::base64_encode(reinterpret_cast<const uint8_t *>("foo"), 3), "Zm9v");
+  EXPECT_EQ(ws::make_key().size(), 24u);
+  EXPECT_NE(ws::make_key(), ws::make_key());
+}
+
+TEST(WS, handshake_messages)
+{
+  std::string key, err;
+  bool subprotocol = false;
+
+  const auto request = ws::make_client_request("example.org:5760", "/mavlink",
+    "AAAAAAAAAAAAAAAAAAAAAA==");
+  ASSERT_TRUE(ws::parse_client_request(request, key, subprotocol, err)) << err;
+  EXPECT_EQ(key, "AAAAAAAAAAAAAAAAAAAAAA==");
+  EXPECT_TRUE(subprotocol);
+
+  EXPECT_TRUE(ws::check_server_response(ws::make_server_response(key, true), key, err)) << err;
+  EXPECT_TRUE(ws::check_server_response(ws::make_server_response(key, false), key, err)) << err;
+  EXPECT_FALSE(ws::check_server_response(ws::make_server_response("x", true), key, err));
+  EXPECT_FALSE(ws::check_server_response(ws::make_server_reject(), key, err));
+
+  // header names and tokens are case-insensitive, the subprotocol is optional
+  const std::string browser =
+    "GET / HTTP/1.1\r\n"
+    "host: localhost\r\n"
+    "UPGRADE: WebSocket\r\n"
+    "connection: keep-alive, Upgrade\r\n"
+    "sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+    "sec-websocket-version: 13\r\n"
+    "\r\n";
+  ASSERT_TRUE(ws::parse_client_request(browser, key, subprotocol, err)) << err;
+  EXPECT_FALSE(subprotocol);
+
+  EXPECT_FALSE(ws::parse_client_request("GET / HTTP/1.1\r\nHost: x\r\n\r\n", key, subprotocol,
+    err));
+  EXPECT_FALSE(
+    ws::parse_client_request(
+      "POST / HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+      key, subprotocol, err));
+  EXPECT_FALSE(
+    ws::parse_client_request(
+      "GET / HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 8\r\n\r\n",
+      key, subprotocol, err));
+  EXPECT_FALSE(
+    ws::parse_client_request(
+      "GET / HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+      "Sec-WebSocket-Key: short\r\nSec-WebSocket-Version: 13\r\n\r\n",
+      key, subprotocol, err));
+}
+
+namespace
+{
+struct WsCollect : public ws::Events
+{
+  std::vector<uint8_t> data;
+  std::vector<std::vector<uint8_t>> pings;
+  int closes {0};
+
+  void on_ws_data(const uint8_t * d, size_t len) override
+  {
+    data.insert(data.end(), d, d + len);
+  }
+  void on_ws_ping(const uint8_t * d, size_t len) override
+  {
+    pings.emplace_back(d, d + len);
+  }
+  void on_ws_close() override
+  {
+    closes++;
+  }
+};
+
+//! One WebSocket frame, the way a peer would put it on the wire.
+std::vector<uint8_t> ws_frame(
+  uint8_t first_byte, const std::vector<uint8_t> & payload, bool masked)
+{
+  const uint8_t mask[4] = {0x12, 0x34, 0x56, 0x78};
+  std::vector<uint8_t> out(ws::MAX_HEADER_SIZE);
+
+  size_t n = ws::encode_header(
+    out.data(), static_cast<ws::Opcode>(first_byte & 0x0f), payload.size(),
+    masked ? mask : nullptr);
+  out[0] = first_byte;
+  out.resize(n);
+
+  out.insert(out.end(), payload.begin(), payload.end());
+  if (masked) {
+    ws::apply_mask(out.data() + n, payload.size(), mask);
+  }
+  return out;
+}
+
+bool ws_feed(ws::Decoder & dec, std::vector<uint8_t> bytes, WsCollect & out, size_t chunk = 0)
+{
+  std::string err;
+  if (chunk == 0) {
+    return dec.feed(bytes.data(), bytes.size(), out, err);
+  }
+  for (size_t i = 0; i < bytes.size(); i += chunk) {
+    if (!dec.feed(&bytes[i], std::min(chunk, bytes.size() - i), out, err)) {
+      return false;
+    }
+  }
+  return true;
+}
+}  // namespace
+
+TEST(WS, decoder_frames)
+{
+  std::vector<uint8_t> big(70000);
+  for (size_t i = 0; i < big.size(); i++) {
+    big[i] = static_cast<uint8_t>(i * 7);
+  }
+
+  // every header size, masked and not, whole and byte by byte
+  for (bool masked : {false, true}) {
+    for (size_t chunk : {size_t(0), size_t(1), size_t(7)}) {
+      ws::Decoder dec(masked);
+      WsCollect out;
+      std::vector<uint8_t> wire, expect;
+
+      for (size_t len : {size_t(0), size_t(5), size_t(125), size_t(126), size_t(300), big.size()}) {
+        std::vector<uint8_t> payload(big.begin(), big.begin() + len);
+        auto f = ws_frame(0x82, payload, masked);
+        wire.insert(wire.end(), f.begin(), f.end());
+        expect.insert(expect.end(), payload.begin(), payload.end());
+      }
+
+      ASSERT_TRUE(ws_feed(dec, wire, out, chunk));
+      EXPECT_EQ(out.data, expect);
+    }
+  }
+}
+
+TEST(WS, decoder_fragments_and_control)
+{
+  ws::Decoder dec(true);
+  WsCollect out;
+  std::vector<uint8_t> wire;
+
+  auto add = [&](std::vector<uint8_t> f) {wire.insert(wire.end(), f.begin(), f.end());};
+
+  add(ws_frame(0x02, {1, 2, 3}, true));       // binary, not final
+  add(ws_frame(0x89, {9, 9}, true));          // ping in the middle of the message
+  add(ws_frame(0x00, {4, 5}, true));          // continuation
+  add(ws_frame(0x8A, {}, true));              // unsolicited pong
+  add(ws_frame(0x80, {6}, true));             // final continuation
+  add(ws_frame(0x88, {0x03, 0xe8}, true));    // close, code 1000
+
+  ASSERT_TRUE(ws_feed(dec, wire, out, 3));
+  EXPECT_EQ(out.data, (std::vector<uint8_t>{1, 2, 3, 4, 5, 6}));
+  ASSERT_EQ(out.pings.size(), 1u);
+  EXPECT_EQ(out.pings[0], (std::vector<uint8_t>{9, 9}));
+  EXPECT_EQ(out.closes, 1);
+}
+
+TEST(WS, decoder_rejects_violations)
+{
+  auto rejected = [](bool expect_masked, std::vector<uint8_t> wire) {
+      ws::Decoder dec(expect_masked);
+      WsCollect out;
+      return !ws_feed(dec, wire, out);
+    };
+
+  EXPECT_TRUE(rejected(true, ws_frame(0x82, {1}, false)));        // client must mask
+  EXPECT_TRUE(rejected(false, ws_frame(0x82, {1}, true)));        // server must not
+  EXPECT_TRUE(rejected(true, ws_frame(0x81, {'h', 'i'}, true)));  // text
+  EXPECT_TRUE(rejected(true, ws_frame(0xC2, {1}, true)));         // RSV1: compression
+  EXPECT_TRUE(rejected(true, ws_frame(0x83, {1}, true)));         // reserved opcode
+  EXPECT_TRUE(rejected(true, ws_frame(0x80, {1}, true)));         // continuation of nothing
+  EXPECT_TRUE(rejected(true, ws_frame(0x09, {1}, true)));         // fragmented ping
+  EXPECT_TRUE(rejected(true, ws_frame(0x89, std::vector<uint8_t>(126), true)));  // long ping
+
+  // a data frame while a fragmented message is open
+  {
+    auto wire = ws_frame(0x02, {1}, true);
+    auto second = ws_frame(0x82, {2}, true);
+    wire.insert(wire.end(), second.begin(), second.end());
+    EXPECT_TRUE(rejected(true, wire));
+  }
+
+  // a frame that claims more than we accept, before any of it arrives
+  {
+    std::vector<uint8_t> hdr(ws::MAX_HEADER_SIZE);
+    const uint8_t mask[4] = {};
+    hdr.resize(ws::encode_header(hdr.data(), ws::Opcode::binary, ws::MAX_FRAME_SIZE + 1, mask));
+    EXPECT_TRUE(rejected(true, hdr));
+  }
+}
+
+//! Blocking TCP client on loopback, to speak WebSocket by hand.
+class RawTCP
+{
+public:
+  explicit RawTCP(uint16_t port)
+  : socket(io)
+  {
+    socket.connect(asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), port));
+  }
+
+  void send(const std::vector<uint8_t> & data)
+  {
+    asio::write(socket, asio::buffer(data));
+  }
+
+  void send(const std::string & data)
+  {
+    asio::write(socket, asio::buffer(data));
+  }
+
+  //! Read until the text shows up, the connection ends or time is out.
+  std::string read_until(const std::string & what)
+  {
+    std::string got;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+
+    socket.non_blocking(true);
+    while (got.find(what) == std::string::npos && std::chrono::steady_clock::now() < deadline) {
+      std::array<char, 1024> buf;
+      asio::error_code ec;
+      const size_t n = socket.read_some(asio::buffer(buf), ec);
+      if (ec == asio::error::would_block) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        continue;
+      }
+      if (ec) {
+        eof = true;
+        break;
+      }
+      got.append(buf.data(), n);
+    }
+    return got;
+  }
+
+  //! Read that many bytes.
+  std::vector<uint8_t> read_exact(size_t count)
+  {
+    std::vector<uint8_t> got;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+
+    socket.non_blocking(true);
+    while (got.size() < count && std::chrono::steady_clock::now() < deadline) {
+      std::array<uint8_t, 1024> buf;
+      asio::error_code ec;
+      const size_t n = socket.read_some(
+        asio::buffer(buf.data(), std::min(buf.size(), count - got.size())), ec);
+      if (ec == asio::error::would_block) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        continue;
+      }
+      if (ec) {
+        eof = true;
+        break;
+      }
+      got.insert(got.end(), buf.data(), buf.data() + n);
+    }
+    return got;
+  }
+
+  bool eof {false};
+
+private:
+  asio::io_context io;
+  asio::ip::tcp::socket socket;
+};
+
+TEST(WS, link_echo)
+{
+  std::atomic<int> client_rx {0};
+  std::atomic<bool> all_ok {true};
+
+  auto server = MAVConnInterface::open_url_no_connect("ws-l://127.0.0.1:57620");
+  server->connect(
+    [&](const mavlink_message_t * msg, const Framing) {
+      server->send_message(msg);
+    });
+
+  auto client = MAVConnInterface::open_url_no_connect("ws://127.0.0.1:57620/mavlink");
+  client->connect(
+    [&](const mavlink_message_t * msg, const Framing framing) {
+      if (framing != Framing::ok || msg->msgid != mavlink::common::msg::HEARTBEAT::MSG_ID) {
+        all_ok = false;
+      }
+      client_rx++;
+    });
+
+  ASSERT_TRUE(wait_until([&]() {return client->is_connected();}));
+  ASSERT_EQ(server->get_peers().size(), 1u);
+
+  for (int i = 0; i < 50; i++) {
+    send_heartbeat(client.get());
+  }
+  EXPECT_TRUE(wait_until([&]() {return client_rx == 50;}));
+  EXPECT_TRUE(all_ok);
+
+  client->close();
+  EXPECT_TRUE(wait_until([&]() {return server->get_peers().empty();}));
+  server->close();
+}
+
+// The server side against a client that is not ours.
+TEST(WS, server_speaks_rfc6455)
+{
+  std::atomic<int> server_rx {0};
+
+  auto server = MAVConnInterface::open_url_no_connect("ws-l://127.0.0.1:57621");
+  server->connect(
+    [&](const mavlink_message_t * msg, const Framing framing) {
+      if (framing == Framing::ok) {
+        server_rx++;
+        server->send_message(msg);
+      }
+    });
+
+  RawTCP client(57621);
+  client.send(
+    std::string(
+      "GET /chat HTTP/1.1\r\n"
+      "Host: 127.0.0.1:57621\r\n"
+      "Upgrade: websocket\r\n"
+      "Connection: Upgrade\r\n"
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+      "Sec-WebSocket-Version: 13\r\n"
+      "\r\n"));
+
+  const auto response = client.read_until("\r\n\r\n");
+  EXPECT_NE(response.find("HTTP/1.1 101"), std::string::npos) << response;
+  EXPECT_NE(response.find("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"),
+    std::string::npos);
+  // we did not offer a subprotocol, the server must not select one
+  EXPECT_EQ(response.find("Sec-WebSocket-Protocol"), std::string::npos);
+
+  // two heartbeats in one message, cut into fragments in the middle of a frame
+  const auto hb = heartbeat_frame();
+  std::vector<uint8_t> two(hb);
+  two.insert(two.end(), hb.begin(), hb.end());
+  const std::vector<uint8_t> part1(two.begin(), two.begin() + 5);
+  const std::vector<uint8_t> part2(two.begin() + 5, two.end());
+
+  client.send(ws_frame(0x02, part1, true));
+  client.send(ws_frame(0x89, {'h', 'i'}, true));
+  client.send(ws_frame(0x80, part2, true));
+  EXPECT_TRUE(wait_until([&]() {return server_rx == 2;}));
+
+  // pong first: it was asked for before the messages were complete
+  const auto pong = client.read_exact(4);
+  EXPECT_EQ(pong, (std::vector<uint8_t>{0x8A, 0x02, 'h', 'i'}));
+
+  // echo: unmasked binary frames, one message each
+  for (int i = 0; i < 2; i++) {
+    const auto hdr = client.read_exact(2);
+    ASSERT_EQ(hdr.size(), 2u);
+    EXPECT_EQ(hdr[0], 0x82);
+    EXPECT_EQ(hdr[1], hb.size());
+    const auto body = client.read_exact(hdr[1]);
+    EXPECT_EQ(body.size(), hb.size());
+    EXPECT_EQ(body[0], hb[0]);
+  }
+
+  // close is answered with close, then the server hangs up
+  client.send(ws_frame(0x88, {0x03, 0xe8}, true));
+  const auto close = client.read_exact(2);
+  EXPECT_EQ(close, (std::vector<uint8_t>{0x88, 0x00}));
+  EXPECT_TRUE(wait_until([&]() {return server->get_peers().empty();}));
+
+  server->close();
+}
+
+TEST(WS, server_rejects_non_websocket)
+{
+  std::atomic<int> server_rx {0};
+
+  auto server = MAVConnInterface::open_url_no_connect("ws-l://127.0.0.1:57622");
+  server->connect([&](const mavlink_message_t *, const Framing) {server_rx++;});
+
+  // plain HTTP
+  {
+    RawTCP client(57622);
+    client.send(std::string("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"));
+    const auto response = client.read_until("\r\n\r\n");
+    EXPECT_NE(response.find("HTTP/1.1 400"), std::string::npos) << response;
+    client.read_until("never");
+    EXPECT_TRUE(client.eof);
+  }
+
+  // raw MAVLink, as if it was a tcp-l port: nothing is parsed, the head limit ends it
+  {
+    RawTCP client(57622);
+    const auto hb = heartbeat_frame();
+    for (size_t sent = 0; sent <= ws::MAX_HANDSHAKE_SIZE + hb.size(); sent += hb.size()) {
+      client.send(hb);
+    }
+    client.read_until("never");
+    EXPECT_TRUE(client.eof);
+  }
+
+  // an unmasked frame after a good handshake
+  {
+    RawTCP client(57622);
+    client.send(ws::make_client_request("127.0.0.1", "/", ws::make_key()));
+    EXPECT_NE(client.read_until("\r\n\r\n").find("HTTP/1.1 101"), std::string::npos);
+    EXPECT_TRUE(wait_until([&]() {return server->get_peers().size() == 1;}));
+
+    client.send(ws_frame(0x82, heartbeat_frame(), false));
+    client.read_until("never");
+    EXPECT_TRUE(client.eof);
+  }
+
+  EXPECT_EQ(server_rx, 0);
+  EXPECT_TRUE(wait_until([&]() {return server->get_peers().empty();}));
+
+  server->close();
+}
+
+#ifdef MAVCONN_TEST_HAVE_OPENSSL
+//! Self-signed certificate for localhost, made for the test run.
+class TestCert
+{
+public:
+  TestCert()
+  {
+    char tmpl[] = "/tmp/mavconn-test-XXXXXX";
+    dir = ::mkdtemp(tmpl);
+    cert = dir + "/cert.pem";
+    key = dir + "/key.pem";
+
+    EVP_PKEY * pkey = EVP_RSA_gen(2048);
+    X509 * x509 = X509_new();
+
+    ASN1_INTEGER_set(X509_get_serialNumber(x509), 1);
+    X509_gmtime_adj(X509_getm_notBefore(x509), -60);
+    X509_gmtime_adj(X509_getm_notAfter(x509), 3600);
+    X509_set_pubkey(x509, pkey);
+
+    X509_NAME * name = X509_get_subject_name(x509);
+    X509_NAME_add_entry_by_txt(
+      name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>("localhost"), -1, -1, 0);
+    X509_set_issuer_name(x509, name);
+
+    X509V3_CTX ctx;
+    X509V3_set_ctx_nodb(&ctx);
+    X509V3_set_ctx(&ctx, x509, x509, nullptr, nullptr, 0);
+    X509_EXTENSION * san = X509V3_EXT_conf_nid(
+      nullptr, &ctx, NID_subject_alt_name, "DNS:localhost,IP:127.0.0.1");
+    X509_add_ext(x509, san, -1);
+    X509_EXTENSION_free(san);
+
+    X509_sign(x509, pkey, EVP_sha256());
+
+    FILE * f = ::fopen(key.c_str(), "wb");
+    PEM_write_PrivateKey(f, pkey, nullptr, nullptr, 0, nullptr, nullptr);
+    ::fclose(f);
+    f = ::fopen(cert.c_str(), "wb");
+    PEM_write_X509(f, x509);
+    ::fclose(f);
+
+    X509_free(x509);
+    EVP_PKEY_free(pkey);
+  }
+
+  ~TestCert()
+  {
+    ::remove(cert.c_str());
+    ::remove(key.c_str());
+    ::rmdir(dir.c_str());
+  }
+
+  std::string dir, cert, key;
+};
+
+TEST(WSS, link_echo_and_verification)
+{
+  if (!detail::tls_supported()) {
+    GTEST_SKIP() << "libmavconn is built without TLS";
+  }
+
+  TestCert tc;
+  std::atomic<int> client_rx {0}, untrusting_rx {0};
+
+  auto server = MAVConnInterface::open_url_no_connect(
+    "wss-l://127.0.0.1:57623/?cert=" + tc.cert + "&key=" + tc.key);
+  server->connect(
+    [&](const mavlink_message_t * msg, const Framing) {
+      server->send_message(msg);
+    });
+
+  // trusts the test certificate
+  auto client = MAVConnInterface::open_url_no_connect("wss://localhost:57623/?ca=" + tc.cert);
+  client->connect([&](const mavlink_message_t *, const Framing) {client_rx++;});
+
+  ASSERT_TRUE(wait_until([&]() {return client->is_connected();}, std::chrono::seconds(5)));
+  send_heartbeat(client.get());
+  send_heartbeat(client.get());
+  EXPECT_TRUE(wait_until([&]() {return client_rx == 2;}));
+
+  // system trust store: the self-signed certificate is refused
+  auto untrusting = MAVConnInterface::open_url_no_connect("wss://localhost:57623/");
+  untrusting->connect([&](const mavlink_message_t *, const Framing) {untrusting_rx++;});
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  EXPECT_FALSE(untrusting->is_connected());
+  untrusting->close();
+
+  // right CA, wrong name
+  auto wrong_name = MAVConnInterface::open_url_no_connect(
+    "wss://localhost.localdomain:57623/?ca=" + tc.cert);
+  wrong_name->connect(MAVConnInterface::ReceivedCb());
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  EXPECT_FALSE(wrong_name->is_connected());
+  wrong_name->close();
+
+  // explicitly not verifying
+  auto careless = MAVConnInterface::open_url_no_connect("wss://127.0.0.1:57623/?verify=none");
+  careless->connect(MAVConnInterface::ReceivedCb());
+  EXPECT_TRUE(wait_until([&]() {return careless->is_connected();}, std::chrono::seconds(5)));
+  careless->close();
+
+  // a plain ws client cannot talk to it
+  auto plain = MAVConnInterface::open_url_no_connect("ws://127.0.0.1:57623/");
+  plain->connect(MAVConnInterface::ReceivedCb());
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  EXPECT_FALSE(plain->is_connected());
+  plain->close();
+
+  EXPECT_EQ(untrusting_rx, 0);
+  client->close();
+  server->close();
+}
+
+TEST(WSS, url_errors)
+{
+  if (!detail::tls_supported()) {
+    GTEST_SKIP() << "libmavconn is built without TLS";
+  }
+
+  TestCert tc;
+  MAVConnInterface::Ptr link;
+
+  // a server needs a certificate and a key
+  EXPECT_THROW(link = MAVConnInterface::open_url_no_connect("wss-l://127.0.0.1:57624"),
+    DeviceError);
+  EXPECT_THROW(
+    link = MAVConnInterface::open_url_no_connect("wss-l://127.0.0.1:57624/?cert=" + tc.cert),
+    DeviceError);
+  EXPECT_THROW(
+    link = MAVConnInterface::open_url_no_connect(
+      "wss-l://127.0.0.1:57624/?cert=/nonexistent.pem&key=/nonexistent.pem"),
+    DeviceError);
+  // key that does not belong to the certificate file format
+  EXPECT_THROW(
+    link = MAVConnInterface::open_url_no_connect(
+      "wss-l://127.0.0.1:57624/?cert=" + tc.cert + "&key=" + tc.cert),
+    DeviceError);
+  EXPECT_THROW(
+    link = MAVConnInterface::open_url_no_connect("wss://localhost:57624/?verify=maybe"),
+    DeviceError);
+  EXPECT_THROW(
+    link = MAVConnInterface::open_url_no_connect("wss://localhost:57624/?ca=/nonexistent.pem"),
+    DeviceError);
+}
+#endif  // MAVCONN_TEST_HAVE_OPENSSL
+
+TEST(WSS, unsupported_build_is_reported)
+{
+  if (detail::tls_supported()) {
+    GTEST_SKIP() << "libmavconn is built with TLS";
+  }
+
+  MAVConnInterface::Ptr link;
+  EXPECT_THROW(link = MAVConnInterface::open_url_no_connect("wss://localhost:57625/"), DeviceError);
+  EXPECT_THROW(link = MAVConnInterface::open_url_no_connect("wss-l://localhost:57625/"),
+    DeviceError);
 }
 
 TEST(SERIAL, open_error)
@@ -511,6 +1561,57 @@ TEST(SIGNING, udp_signature_mismatch_is_reported)
   EXPECT_EQ(framing, Framing::bad_signature);
 
   sender->close();
+  receiver->close();
+}
+
+// With signing set up, only a sender that signs with our key is learned.
+TEST(SIGNING, udp_unknown_sender_with_wrong_key_is_not_learned)
+{
+  std::atomic<int> received {0}, rejected {0};
+
+  const std::array<uint8_t, 32> sender_key {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+    0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+    0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11};
+  const std::array<uint8_t, 32> receiver_key {0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+    0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+    0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22};
+
+  auto receiver = std::make_shared<MAVConnUDP>(42, 200, "0.0.0.0", 45048);
+  receiver->setup_signing(receiver_key, true, 1, 1U);
+  receiver->connect(
+    [&](const mavlink_message_t *, const Framing framing) {
+      if (framing == Framing::ok) {
+        received++;
+      } else {
+        rejected++;
+      }
+    });
+
+  auto wrong = std::make_shared<MAVConnUDP>(44, 200, "0.0.0.0", 45049, "localhost", 45048);
+  wrong->setup_signing(sender_key, true, 2, 1U);
+  wrong->connect(MAVConnInterface::ReceivedCb());
+
+  send_heartbeat(wrong.get());
+  send_heartbeat(wrong.get());
+
+  // The frames are reported as rejected, but their sender gets nothing back.
+  EXPECT_TRUE(wait_until([&]() {return rejected >= 2;}));
+  EXPECT_EQ(received, 0);
+  EXPECT_TRUE(receiver->get_remote_endpoints().empty());
+
+  auto right = std::make_shared<MAVConnUDP>(45, 200, "0.0.0.0", 45057, "localhost", 45048);
+  right->setup_signing(receiver_key, true, 3, 1U);
+  right->connect(MAVConnInterface::ReceivedCb());
+
+  send_heartbeat(right.get());
+  EXPECT_TRUE(wait_until([&]() {return received >= 1;}));
+
+  const auto remotes = receiver->get_remote_endpoints();
+  ASSERT_EQ(remotes.size(), 1u);
+  EXPECT_EQ(remotes[0], "127.0.0.1:45057");
+
+  wrong->close();
+  right->close();
   receiver->close();
 }
 
