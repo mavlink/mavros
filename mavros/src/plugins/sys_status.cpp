@@ -212,6 +212,10 @@ public:
     // enum.pop() # -> remove ENUM_END
     //
     // for k, e in enum:
+    //     # not a sensor: only tells that the extended status bit-field is in use
+    //     if e.name == 'MAV_SYS_STATUS_EXTENSION_USED':
+    //         continue
+    //
     //     desc = (e.description.split(' ', 1)[1]
     //         if e.description.startswith('0x')
     //         else e.description)
@@ -223,10 +227,6 @@ public:
     //         sts = sts[len(ename_pfx2):]
     //     if sts[0].isdigit():
     //         sts = 'SENSOR_' + sts
-    //
-    //     # keep the diagnostic key and the line short: drop a long trailing remark
-    //     if len(desc) > 60:
-    //         desc = desc.split(' (', 1)[0]
     //
     //     cog.outl(f"""check_flag("{desc.strip()}", STS::{sts});""")
     // ]]]
@@ -261,8 +261,7 @@ public:
     check_flag("pre-arm check status. Always healthy when armed", STS::PREARM_CHECK);
     check_flag("Avoidance/collision prevention", STS::OBSTACLE_AVOIDANCE);
     check_flag("propulsion (actuator, esc, motor or propellor)", STS::PROPULSION);
-    check_flag("Extended bit-field are used for further sensor status bits", STS::EXTENSION_USED);
-    // [[[end]]] (sum: MYARUeSr7T)
+    // [[[end]]] (sum: f78nmcXfSt)
 
     stat.addf("CPU Load (%)", "%.1f", last_st.load / 10.0);
     stat.addf("Drop rate (%)", "%.1f", last_st.drop_rate_comm / 10.0);
