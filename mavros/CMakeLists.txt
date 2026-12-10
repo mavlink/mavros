@@ -309,6 +309,14 @@ if(BUILD_TESTING)
     TIMEOUT 120
   )
 
+  # Link-to-link forwarding (UDP in, route, UDP out). Not registered as a
+  # test: run it manually to compare builds.
+  ament_add_google_benchmark_executable(mavros-router-forward-benchmark test/test_router_forward_benchmark.cpp)
+  target_link_libraries(mavros-router-forward-benchmark
+    mavros
+    ${mavros_msgs_TARGETS}
+  )
+
   ament_add_gmock(mavros-uas-test test/test_uas.cpp)
   target_link_libraries(mavros-uas-test
     mavros

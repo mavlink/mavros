@@ -25,9 +25,17 @@ Supported schemas:
   - UDP broadcast until GCS discovery: `udp-b://[bind_host][:port]@[:port][/?ids=sysid,compid]`
   - UDP broadcast (permanent): `udp-pb://[bind_host][:port]@[:port][/?ids=sysid,compid]`
   - TCP client: `tcp://[server_host][:port][/?ids=sysid,compid]`
-  - TCP server: `tcp-l://[bind_port][:port][/?ids=sysid,compid]`
+  - TCP server: `tcp-l://[bind_host][:port][/?ids=sysid,compid]`
+  - WebSocket client: `ws://[server_host][:port][/path][?ids=sysid,compid]`
+  - WebSocket server: `ws-l://[bind_host][:port][/?ids=sysid,compid]`
+  - WebSocket over TLS client: `wss://[server_host][:port][/path][?ca=file&cert=file&key=file&verify=peer|none&ids=sysid,compid]`
+  - WebSocket over TLS server: `wss-l://[bind_host][:port]/?cert=file&key=file[&ca=file&ids=sysid,compid]`
 
 Note: ids from URL overrides ids given by system\_id & component\_id parameters.
+
+`wss` and `wss-l` need libmavconn built with OpenSSL (`-DMAVCONN_ENABLE_TLS=ON`, the default
+when OpenSSL is found). See [connection URLs](../docs/connection_urls.md) for the TLS
+arguments and for how peers, reconnects and WebSocket framing work.
 
 
 Dependencies

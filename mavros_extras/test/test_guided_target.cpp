@@ -47,7 +47,8 @@ public:
     goal = mavros::uas::capture_topic<geometry_msgs::msg::PoseStamped>(
       node, "/move_base_simple/goal", subs, rclcpp::QoS(10));
     origin_pub = node->create_publisher<geographic_msgs::msg::GeoPointStamped>(
-      "global_position/gp_origin", mavros::LatchedStateQoS());
+      "global_position/gp_origin", mavros::LatchedStateQoS(),
+      mavros::NonIntraProcessPublisherOptions());
 
     add_node(uas);
     add_node(node);

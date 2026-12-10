@@ -83,6 +83,13 @@ restart.
 - `rt_sched_fifo_priority` (int, default `0`, read-only) - `SCHED_FIFO` priority
   (1..99) for the router io thread (`router-io`). `0` keeps the default
   scheduler. See [Real-time scheduling](#real-time-scheduling).
+- `stale_remote_period` (double, default `60.0`, read-only) - period in seconds
+  of the sweep that forgets remote systems. A system that stays silent for one
+  to two periods is no longer a routing target. A UDP sender with no system
+  left is dropped at the sweep after that.
+- `max_remotes_per_peer` (int, default `1024`, read-only) - how many remote
+  addresses (systems and their components) the router learns from one peer
+  of an endpoint. Messages from further ones are still routed.
 
 #### Services
 
@@ -99,6 +106,9 @@ restart.
 
 The Router exposes a `MAVROS Router` diagnostic task with the routed/sent/dropped
 message counters.
+Each endpoint has a task of its own with the link counters, the remote systems
+heard there and its peers. A client link that is not connected reports
+`not connected`.
 
 #### Message routing
 
@@ -111,6 +121,25 @@ The Router forwards MAVLink between endpoints with these rules:
 5. GCS targeted → FCU/UAS with matching address.
 6. UAS broadcast → FCU, GCS.
 7. UAS targeted → FCU/GCS.
+
+A targeted message is only sent to a destination the Router has heard from,
+as the MAVLink routing rules require:
+
+- target system and component known → the endpoints (and peers) that
+  component was heard on;
+- component not known, system known → the endpoints the system was heard on;
+- system not known → the message is dropped and counted in
+  `Messages dropped`. It is not turned into a broadcast.
+
+A device that stays silent until it is spoken to still gets every broadcast
+(heartbeats included) on a link with a fixed remote, and is learned from its
+first answer.
+
+An endpoint can have several peers behind it: the clients of a TCP or WebSocket
+server, the remotes of a UDP socket. A targeted message goes only to the peer
+the target was heard from, a broadcast to all of them. Messages are never sent
+back to the endpoint they came from, so peers of one endpoint do not hear each
+other. See [Connection URLs](connection_urls.md#peers).
 
 ### mavros::uas::UAS
 

@@ -18,6 +18,7 @@
 #include <cassert>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -127,11 +128,65 @@ void MAVConnInterface::parse_buffer(
 
     if (msg_received != Framing::incomplete) {
       log_recv(pfx, message, msg_received);
-
-      if (message_received_cb) {
-        message_received_cb(&message, msg_received);
-      }
+      emit_message(PEER_ANY, &message, msg_received);
     }
+  }
+}
+
+void MAVConnInterface::reset_rx_parser()
+{
+  m_rx_parse_status.parse_state = mavlink::MAVLINK_PARSE_STATE_IDLE;
+}
+
+void MAVConnInterface::emit_message(
+  PeerId peer, const mavlink::mavlink_message_t * message, Framing framing)
+{
+  if (peer_message_received_cb) {
+    peer_message_received_cb(peer, message, framing);
+  }
+  if (message_received_cb) {
+    message_received_cb(message, framing);
+  }
+}
+
+void MAVConnInterface::emit_peer_event(PeerId peer, PeerEvent event)
+{
+  if (peer_event_cb) {
+    peer_event_cb(peer, event);
+  }
+}
+
+void MAVConnInterface::parse_buffer(
+  RxParser & parser, PeerId peer, const char * pfx, const uint8_t * buf,
+  size_t bytes_received, const FirstValidCb & on_first_valid)
+{
+  mavlink::mavlink_message_t message;
+  bool unproven = static_cast<bool>(on_first_valid);
+
+  // Signing is configured per link, the parser state only borrows it.
+  parser.status.signing = m_rx_parse_status.signing;
+  parser.status.signing_streams = m_rx_parse_status.signing_streams;
+
+  for (; bytes_received > 0; bytes_received--) {
+    auto c = *buf++;
+
+    auto msg_received = static_cast<Framing>(mavlink::mavlink_frame_char_buffer(
+        &parser.buffer, &parser.status, c,
+        &message, &m_rx_status));
+
+    if (msg_received == Framing::incomplete) {
+      continue;
+    }
+
+    if (unproven && msg_received == Framing::ok) {
+      if (!on_first_valid(peer)) {
+        return;
+      }
+      unproven = false;
+    }
+
+    log_recv(pfx, message, msg_received);
+    emit_message(peer, &message, msg_received);
   }
 }
 
@@ -178,6 +233,18 @@ void MAVConnInterface::send_message_ignore_drop(const mavlink::mavlink_message_t
       conn_id,
       msg->msgid, msg->len, msg->sysid, msg->compid, msg->seq,
       e.what());
+  }
+}
+
+void MAVConnInterface::send_message_to_ignore_drop(
+  PeerId peer, const mavlink::mavlink_message_t * msg)
+{
+  try {
+    send_message_to(peer, msg);
+  } catch (std::length_error & e) {
+    CONSOLE_BRIDGE_logError(
+      PFX "%zu: DROPPED Message-Id %u [%u bytes] IGNORING ERROR: TX queue overflow",
+      conn_id, msg->msgid, msg->len);
   }
 }
 
@@ -317,6 +384,25 @@ static void url_parse_host(
 
   std::string port;
 
+  // IPv6 literal: [addr] or [addr]:port, the brackets keep its colons apart
+  // from the one before the port
+  if (!host.empty() && host.front() == '[') {
+    const auto close = host.find(']');
+    if (close == std::string::npos || close == 1) {
+      throw DeviceError("url", "invalid IPv6 address, expected [addr]:port");
+    }
+
+    host_out = host.substr(1, close - 1);
+    if (close + 1 == host.size()) {
+      port_out = def_port;
+    } else if (host[close + 1] == ':') {
+      port_out = parse_int_in_range(host.substr(close + 2), 1, max_value);
+    } else {
+      throw DeviceError("url", "invalid IPv6 address, expected [addr]:port");
+    }
+    return;
+  }
+
   auto sep_it = std::find(host.begin(), host.end(), ':');
   if (sep_it == host.end()) {
     // host
@@ -342,10 +428,17 @@ static void url_parse_host(
   port_out = parse_int_in_range(port, 1, max_value);
 }
 
+using QueryArgs = std::map<std::string, std::string>;
+
 /**
- * Parse ?ids=sid,cid
+ * Parse ?ids=sid,cid[&key=value...]
+ *
+ * @param[out] args  if given, receives the arguments other than ids.
+ *                   Otherwise such arguments are reported as unknown.
  */
-static void url_parse_query(const std::string & query, uint8_t & sysid, uint8_t & compid)
+static void url_parse_query(
+  const std::string & query, uint8_t & sysid, uint8_t & compid,
+  QueryArgs * args = nullptr)
 {
   auto parse_uint8_value = [](const std::string & value, const char * field) {
       size_t pos = 0;
@@ -364,35 +457,171 @@ static void url_parse_query(const std::string & query, uint8_t & sysid, uint8_t 
       return static_cast<uint8_t>(parsed);
     };
 
-  const std::string ids_end("ids=");
-  std::string sys, comp;
+  size_t pos = 0;
+  while (pos < query.size()) {
+    auto end = query.find('&', pos);
+    if (end == std::string::npos) {
+      end = query.size();
+    }
 
-  if (query.empty()) {
-    return;
+    const std::string item = query.substr(pos, end - pos);
+    pos = end + 1;
+    if (item.empty()) {
+      continue;
+    }
+
+    const auto eq = item.find('=');
+    const std::string name = item.substr(0, eq);
+    const std::string value = (eq == std::string::npos) ? "" : item.substr(eq + 1);
+
+    if (name == "ids") {
+      const auto comma = value.find(',');
+      if (comma == std::string::npos) {
+        CONSOLE_BRIDGE_logError(PFX "URL: no comma in ids= query");
+        continue;
+      }
+
+      sysid = parse_uint8_value(value.substr(0, comma), "system id");
+      compid = parse_uint8_value(value.substr(comma + 1), "component id");
+
+      CONSOLE_BRIDGE_logDebug(PFX "URL: found system/component id = [%u, %u]", sysid, compid);
+    } else if (args) {
+      (*args)[name] = value;
+    } else {
+      CONSOLE_BRIDGE_logWarn(PFX "URL: unknown query argument: %s", name.c_str());
+    }
+  }
+}
+
+/**
+ * Take ?max_peers=N out of the arguments.
+ */
+static size_t url_parse_max_peers(QueryArgs & args, size_t def_value)
+{
+  auto it = args.find("max_peers");
+  if (it == args.end()) {
+    return def_value;
   }
 
-  auto ids_it = std::search(
-    query.begin(), query.end(),
-    ids_end.begin(), ids_end.end());
-  if (ids_it == query.end()) {
-    CONSOLE_BRIDGE_logWarn(PFX "URL: unknown query arguments");
-    return;
+  const std::string value = it->second;
+  args.erase(it);
+
+  size_t pos = 0;
+  int parsed = 0;
+  const std::string err = "invalid max_peers value: '" + value + "'";
+  try {
+    parsed = std::stoi(value, &pos);
+  } catch (const std::exception &) {
+    throw DeviceError("url", err.c_str());
   }
 
-  std::advance(ids_it, ids_end.length());
-  auto comma_it = std::find(ids_it, query.end(), ',');
-  if (comma_it == query.end()) {
-    CONSOLE_BRIDGE_logError(PFX "URL: no comma in ids= query");
-    return;
+  // peer ids are 16 bit
+  if (pos != value.size() || parsed < 1 || parsed > std::numeric_limits<PeerId>::max() - 1) {
+    throw DeviceError("url", err.c_str());
   }
 
-  sys.assign(ids_it, comma_it);
-  comp.assign(comma_it + 1, query.end());
+  return static_cast<size_t>(parsed);
+}
 
-  sysid = parse_uint8_value(sys, "system id");
-  compid = parse_uint8_value(comp, "component id");
+/**
+ * Take ?batch=on|off|<bytes> out of the arguments: the largest UDP datagram
+ * made of several messages, 0 when each message gets its own.
+ */
+static size_t url_parse_batch(QueryArgs & args)
+{
+  auto it = args.find("batch");
+  if (it == args.end()) {
+    return 0;
+  }
 
-  CONSOLE_BRIDGE_logDebug(PFX "URL: found system/component id = [%u, %u]", sysid, compid);
+  const std::string value = it->second;
+  args.erase(it);
+
+  if (value == "on" || value == "true" || value == "1") {
+    return MAVConnUDP::MAX_BATCH_SIZE;
+  }
+  if (value == "off" || value == "false" || value == "0") {
+    return 0;
+  }
+
+  size_t pos = 0;
+  int parsed = 0;
+  const std::string err = "invalid batch value: '" + value + "'";
+  try {
+    parsed = std::stoi(value, &pos);
+  } catch (const std::exception &) {
+    throw DeviceError("url", err.c_str());
+  }
+
+  // no point below one full frame, and no fragmentation above the limit
+  if (pos != value.size() || parsed < MAVLINK_MAX_PACKET_LEN ||
+    static_cast<size_t>(parsed) > MAVConnUDP::MAX_BATCH_SIZE)
+  {
+    throw DeviceError("url", err.c_str());
+  }
+
+  return static_cast<size_t>(parsed);
+}
+
+static void url_warn_unknown(const QueryArgs & args)
+{
+  for (const auto & kv : args) {
+    CONSOLE_BRIDGE_logWarn(PFX "URL: unknown query argument: %s", kv.first.c_str());
+  }
+}
+
+/**
+ * What runs over the TCP connection, from the URL scheme and query:
+ * ws / wss schemes, ?cert=&key=&ca=&verify=
+ */
+static TCPOptions url_parse_tcp_options(
+  bool websocket, bool tls, bool server, const std::string & path, QueryArgs & args)
+{
+  TCPOptions options;
+  options.websocket = websocket;
+  options.tls = tls;
+  if (!path.empty()) {
+    options.path = path;
+  }
+
+  auto take = [&args](const char * name, std::string & out) {
+      auto it = args.find(name);
+      if (it != args.end()) {
+        out = it->second;
+        args.erase(it);
+      }
+    };
+
+  if (tls) {
+    std::string verify;
+
+    // file paths only: the URL ends up in logs and parameters
+    take("cert", options.tls_cert);
+    take("key", options.tls_key);
+    take("ca", options.tls_ca);
+    take("verify", verify);
+    if (!server) {
+      take("server_name", options.tls_server_name);
+    }
+
+    if (!verify.empty() && verify != "peer" && verify != "none") {
+      throw DeviceError("url", "verify= should be 'peer' or 'none'");
+    }
+    if (server) {
+      // asking clients for a certificate is a choice of its own, ca= does not imply it
+      options.tls_verify_client = verify == "peer";
+    } else {
+      options.tls_verify = verify != "none";
+    }
+  }
+
+  if (server) {
+    options.max_peers = url_parse_max_peers(args, TCPOptions::DEFAULT_MAX_PEERS);
+  }
+
+  url_warn_unknown(args);
+
+  return options;
 }
 
 static MAVConnInterface::Ptr url_parse_serial(
@@ -421,6 +650,7 @@ static MAVConnInterface::Ptr url_parse_udp(
   std::string bind_pair, remote_pair;
   std::string bind_host, remote_host;
   int bind_port, remote_port;
+  QueryArgs args;
 
   auto sep_it = std::find(hosts.begin(), hosts.end(), '@');
   if (sep_it == hosts.end()) {
@@ -436,7 +666,10 @@ static MAVConnInterface::Ptr url_parse_udp(
   url_parse_host(
     remote_pair, remote_host, remote_port, MAVConnUDP::DEFAULT_REMOTE_HOST,
     MAVConnUDP::DEFAULT_REMOTE_PORT);
-  url_parse_query(query, system_id, component_id);
+  url_parse_query(query, system_id, component_id, &args);
+  const auto max_peers = url_parse_max_peers(args, MAVConnUDP::DEFAULT_MAX_PEERS);
+  const auto batch_size = url_parse_batch(args);
+  url_warn_unknown(args);
 
   if (is_udpb) {
     remote_host =
@@ -447,39 +680,47 @@ static MAVConnInterface::Ptr url_parse_udp(
   return std::make_shared<MAVConnUDP>(
     system_id, component_id,
     bind_host, bind_port,
-    remote_host, remote_port, shared_io);
+    remote_host, remote_port, shared_io, max_peers, batch_size);
 }
 
 static MAVConnInterface::Ptr url_parse_tcp_client(
-  const std::string & host, const std::string & query,
-  uint8_t system_id, uint8_t component_id, asio::io_context * shared_io)
+  const std::string & host, const std::string & path, const std::string & query,
+  uint8_t system_id, uint8_t component_id, bool websocket, bool tls,
+  asio::io_context * shared_io)
 {
   std::string server_host;
   int server_port;
+  QueryArgs args;
 
   // tcp://localhost:5760
+  // wss://example.org:5760/mavlink?ca=/etc/mavros/ca.pem
   url_parse_host(host, server_host, server_port, "localhost", 5760);
-  url_parse_query(query, system_id, component_id);
+  url_parse_query(query, system_id, component_id, &args);
+  const auto options = url_parse_tcp_options(websocket, tls, false, path, args);
 
   return std::make_shared<MAVConnTCPClient>(
     system_id, component_id,
-    server_host, server_port, shared_io);
+    server_host, server_port, shared_io, options);
 }
 
 static MAVConnInterface::Ptr url_parse_tcp_server(
   const std::string & host, const std::string & query,
-  uint8_t system_id, uint8_t component_id, asio::io_context * shared_io)
+  uint8_t system_id, uint8_t component_id, bool websocket, bool tls,
+  asio::io_context * shared_io)
 {
   std::string bind_host;
   int bind_port;
+  QueryArgs args;
 
   // tcp-l://0.0.0.0:5760
+  // wss-l://0.0.0.0:5760/?cert=/etc/mavros/cert.pem&key=/etc/mavros/key.pem
   url_parse_host(host, bind_host, bind_port, "0.0.0.0", 5760);
-  url_parse_query(query, system_id, component_id);
+  url_parse_query(query, system_id, component_id, &args);
+  const auto options = url_parse_tcp_options(websocket, tls, true, "", args);
 
   return std::make_shared<MAVConnTCPServer>(
     system_id, component_id,
-    bind_host, bind_port, shared_io);
+    bind_host, bind_port, shared_io, options);
 }
 
 MAVConnInterface::Ptr MAVConnInterface::open_url_no_connect(
@@ -516,7 +757,8 @@ MAVConnInterface::Ptr MAVConnInterface::open_url_no_connect(
 
   // copy host
   std::advance(proto_it, proto_end.length());
-  auto path_it = std::find(proto_it, url.end(), '/');
+  // the host ends at the path or, when there is none, at the query
+  auto path_it = std::find_if(proto_it, url.end(), [](char c) {return c == '/' || c == '?';});
   std::transform(
     proto_it, path_it,
     std::back_inserter(host),
@@ -543,10 +785,14 @@ MAVConnInterface::Ptr MAVConnInterface::open_url_no_connect(
     interface_ptr = url_parse_udp(host, query, system_id, component_id, true, false, shared_io);
   } else if (proto == "udp-pb") {
     interface_ptr = url_parse_udp(host, query, system_id, component_id, true, true, shared_io);
-  } else if (proto == "tcp") {
-    interface_ptr = url_parse_tcp_client(host, query, system_id, component_id, shared_io);
-  } else if (proto == "tcp-l") {
-    interface_ptr = url_parse_tcp_server(host, query, system_id, component_id, shared_io);
+  } else if (proto == "tcp" || proto == "ws" || proto == "wss") {
+    interface_ptr = url_parse_tcp_client(
+      host, path, query, system_id, component_id,
+      proto != "tcp", proto == "wss", shared_io);
+  } else if (proto == "tcp-l" || proto == "ws-l" || proto == "wss-l") {
+    interface_ptr = url_parse_tcp_server(
+      host, query, system_id, component_id,
+      proto != "tcp-l", proto == "wss-l", shared_io);
   } else if (proto == "serial") {
     interface_ptr = url_parse_serial(path, query, system_id, component_id, false, shared_io);
   } else if (proto == "serial-hwfc") {

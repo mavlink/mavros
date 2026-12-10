@@ -48,11 +48,26 @@ add_library(mavconn SHARED
   src/interface.cpp
   src/serial.cpp
   src/tcp.cpp
+  src/tls.cpp
   src/udp.cpp
+  src/ws.cpp
 )
 target_link_libraries(mavconn PUBLIC
   console_bridge::console_bridge
 )
+
+# TLS for wss:// links is optional: without OpenSSL those URLs are rejected.
+option(MAVCONN_ENABLE_TLS "Build TLS (wss://) support if OpenSSL is available" ON)
+if(MAVCONN_ENABLE_TLS)
+  find_package(OpenSSL QUIET)
+endif()
+if(MAVCONN_ENABLE_TLS AND OpenSSL_FOUND)
+  message(STATUS "libmavconn: TLS support enabled (OpenSSL ${OPENSSL_VERSION})")
+  target_compile_definitions(mavconn PRIVATE MAVCONN_HAVE_TLS)
+  target_link_libraries(mavconn PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+else()
+  message(STATUS "libmavconn: TLS support disabled")
+endif()
 
 # Use em_expand macros to generate source files
 em_expand(${CMAKE_CURRENT_SOURCE_DIR}/mavlink.context.py.in
@@ -113,6 +128,11 @@ if(BUILD_TESTING)
     mavconn
     console_bridge::console_bridge
   )
+  if(MAVCONN_ENABLE_TLS AND OpenSSL_FOUND)
+    # the wss:// tests make their own certificate
+    target_compile_definitions(test_mavconn PRIVATE MAVCONN_TEST_HAVE_OPENSSL)
+    target_link_libraries(test_mavconn OpenSSL::SSL OpenSSL::Crypto)
+  endif()
 
   find_package(ament_cmake_google_benchmark REQUIRED)
   # Standalone transport pair benchmark (udp/tcp). Not registered as a CI test:
@@ -125,9 +145,12 @@ if(BUILD_TESTING)
     console_bridge::console_bridge
   )
 
-  # pymavlink-referenced byte-stream e2e test.
-  # Small ctypes shim over MAVConnUDP; the pytest skips cleanly when pymavlink
-  # (a pip package) is not installed, so CI/buildfarm stays green.
+  # End-to-end tests against independent implementations, through a small
+  # ctypes shim over the links:
+  # - byte streams checked with pymavlink as the reference;
+  # - WebSocket (ws, wss) interoperability with the Python "websockets" library.
+  # Each pytest module skips cleanly when its Python package is not installed
+  # (pymavlink is pip-only), so CI/buildfarm stays green.
   add_library(mavconn_e2e_shim SHARED test/e2e/mavconn_e2e_shim.cpp)
   target_link_libraries(mavconn_e2e_shim
     mavconn
