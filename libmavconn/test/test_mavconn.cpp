@@ -21,12 +21,16 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include "mavconn/interface.hpp"
 #include "mavconn/serial.hpp"
@@ -320,6 +324,222 @@ TEST(IO_THREAD, udp_close_from_callback_does_not_deadlock)
   echo->close();
 }
 
+//! Serialized HEARTBEAT frame, as a peer that is not a MAVConn link would send it.
+static std::vector<uint8_t> heartbeat_frame(uint8_t sysid = 55)
+{
+  mavlink::common::msg::HEARTBEAT hb = {};
+  mavlink::mavlink_message_t msg;
+  mavlink::MsgMap map(msg);
+  mavlink::mavlink_status_t status {};
+
+  auto mi = hb.get_message_info();
+  hb.serialize(map);
+  mavlink::mavlink_finalize_message_buffer(
+    &msg, sysid, 1, &status, mi.min_length, mi.length, mi.crc_extra);
+
+  std::vector<uint8_t> buf(MAVLINK_MAX_PACKET_LEN);
+  buf.resize(mavlink::mavlink_msg_to_send_buffer(buf.data(), &msg));
+  return buf;
+}
+
+static bool wait_until(
+  const std::function<bool()> & pred,
+  std::chrono::milliseconds timeout = std::chrono::seconds(2))
+{
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (!pred()) {
+    if (std::chrono::steady_clock::now() > deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return true;
+}
+
+//! Plain UDP socket on loopback, to send whatever bytes a test needs.
+class RawUDP
+{
+public:
+  RawUDP()
+  : socket(io, asio::ip::udp::endpoint(asio::ip::address_v4::loopback(), 0))
+  {}
+
+  void send_to(uint16_t port, const std::vector<uint8_t> & data)
+  {
+    socket.send_to(
+      asio::buffer(data),
+      asio::ip::udp::endpoint(asio::ip::address_v4::loopback(), port));
+  }
+
+  //! Number of datagrams waiting in the socket.
+  size_t received()
+  {
+    size_t count = 0;
+    std::array<uint8_t, 2048> buf;
+    asio::ip::udp::endpoint from;
+    asio::error_code ec;
+
+    socket.non_blocking(true);
+    while (socket.receive_from(asio::buffer(buf), from, 0, ec) > 0 && !ec) {
+      count++;
+    }
+    return count;
+  }
+
+  std::string endpoint()
+  {
+    return "127.0.0.1:" + std::to_string(socket.local_endpoint().port());
+  }
+
+private:
+  asio::io_context io;
+  asio::ip::udp::socket socket;
+};
+
+// A new sender is added next to the remotes already known. It used to replace
+// them: one datagram from anywhere redirected all outgoing traffic.
+TEST(UDP_REMOTES, second_sender_does_not_replace_first)
+{
+  std::atomic<int> server_rx {0}, first_rx {0}, second_rx {0};
+
+  auto server = std::make_shared<MAVConnUDP>(42, 200, "0.0.0.0", 45050);
+  server->connect([&](const mavlink_message_t *, const Framing) {server_rx++;});
+
+  auto first = std::make_shared<MAVConnUDP>(44, 200, "0.0.0.0", 45051, "localhost", 45050);
+  first->connect([&](const mavlink_message_t *, const Framing) {first_rx++;});
+  auto second = std::make_shared<MAVConnUDP>(45, 200, "0.0.0.0", 45052, "localhost", 45050);
+  second->connect([&](const mavlink_message_t *, const Framing) {second_rx++;});
+
+  send_heartbeat(first.get());
+  ASSERT_TRUE(wait_until([&]() {return server_rx >= 1;}));
+  send_heartbeat(second.get());
+  ASSERT_TRUE(wait_until([&]() {return server_rx >= 2;}));
+
+  EXPECT_EQ(server->get_remote_endpoints().size(), 2u);
+
+  send_heartbeat(server.get());
+  EXPECT_TRUE(wait_until([&]() {return first_rx >= 1 && second_rx >= 1;}));
+
+  server->close();
+  first->close();
+  second->close();
+}
+
+// Bytes that are not a valid frame do not make the sender a destination, and
+// do not disturb the remote given in the URL.
+TEST(UDP_REMOTES, junk_does_not_add_remote)
+{
+  std::atomic<int> server_rx {0}, server_bad {0}, peer_rx {0};
+
+  auto server = std::make_shared<MAVConnUDP>(42, 200, "0.0.0.0", 45053, "localhost", 45054);
+  server->connect(
+    [&](const mavlink_message_t *, const Framing framing) {
+      if (framing == Framing::ok) {
+        server_rx++;
+      } else {
+        server_bad++;
+      }
+    });
+  auto peer = std::make_shared<MAVConnUDP>(44, 200, "0.0.0.0", 45054, "localhost", 45053);
+  peer->connect([&](const mavlink_message_t *, const Framing) {peer_rx++;});
+
+  RawUDP stranger;
+  auto bad_crc = heartbeat_frame();
+  bad_crc[bad_crc.size() - 1] ^= 0xff;
+
+  stranger.send_to(45053, {0x00});
+  stranger.send_to(45053, std::vector<uint8_t>(50, 0xa5));
+  stranger.send_to(45053, bad_crc);
+
+  // The stranger's datagrams are processed before the peer's one that follows.
+  send_heartbeat(peer.get());
+  ASSERT_TRUE(wait_until([&]() {return server_rx >= 1;}));
+  EXPECT_EQ(server_rx, 1);
+  // the frame with a broken checksum is still reported, marked as such
+  EXPECT_EQ(server_bad, 1);
+
+  auto remotes = server->get_remote_endpoints();
+  ASSERT_EQ(remotes.size(), 1u);
+  EXPECT_EQ(remotes[0], "127.0.0.1:45054");
+
+  send_heartbeat(server.get());
+  EXPECT_TRUE(wait_until([&]() {return peer_rx >= 1;}));
+  EXPECT_EQ(stranger.received(), 0u);
+
+  // A valid frame is what it takes to be added.
+  stranger.send_to(45053, heartbeat_frame());
+  ASSERT_TRUE(wait_until([&]() {return server_rx >= 2;}));
+  remotes = server->get_remote_endpoints();
+  ASSERT_EQ(remotes.size(), 2u);
+  EXPECT_EQ(remotes[1], stranger.endpoint());
+
+  send_heartbeat(server.get());
+  EXPECT_TRUE(wait_until([&]() {return stranger.received() >= 1;}));
+  EXPECT_TRUE(wait_until([&]() {return peer_rx >= 2;}));
+
+  server->close();
+  peer->close();
+}
+
+// Peers may pack several frames into one datagram. The receive buffer used to
+// hold one frame only, the rest of the datagram was lost.
+TEST(UDP_REMOTES, datagram_with_many_frames)
+{
+  std::atomic<int> server_rx {0};
+
+  auto server = std::make_shared<MAVConnUDP>(42, 200, "0.0.0.0", 45055);
+  server->connect(
+    [&](const mavlink_message_t *, const Framing framing) {
+      if (framing == Framing::ok) {
+        server_rx++;
+      }
+    });
+
+  const auto frame = heartbeat_frame();
+  std::vector<uint8_t> datagram;
+  for (int i = 0; i < 40; i++) {
+    datagram.insert(datagram.end(), frame.begin(), frame.end());
+  }
+  ASSERT_GT(datagram.size(), 512u);
+
+  RawUDP sender;
+  sender.send_to(45055, datagram);
+
+  EXPECT_TRUE(wait_until([&]() {return server_rx >= 40;}));
+  EXPECT_EQ(server_rx, 40);
+
+  server->close();
+}
+
+// The number of learned remotes is bounded, and talking peers are not evicted.
+TEST(UDP_REMOTES, remote_table_is_bounded)
+{
+  std::atomic<int> server_rx {0};
+
+  auto server = std::make_shared<MAVConnUDP>(42, 200, "0.0.0.0", 45056);
+  server->connect([&](const mavlink_message_t *, const Framing) {server_rx++;});
+
+  const int limit = MAVConnUDP::MAX_REMOTES;
+  std::vector<std::unique_ptr<RawUDP>> senders;
+  for (int i = 0; i < limit + 4; i++) {
+    senders.push_back(std::make_unique<RawUDP>());
+    senders.back()->send_to(45056, heartbeat_frame(100 + i));
+    // keep the order: the first ones in are the ones that stay
+    ASSERT_TRUE(wait_until([&]() {return server_rx >= std::min(i + 1, limit);}));
+  }
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_EQ(server_rx, limit);
+  EXPECT_EQ(server->get_remote_endpoints().size(), static_cast<size_t>(limit));
+
+  send_heartbeat(server.get());
+  EXPECT_TRUE(wait_until([&]() {return senders.front()->received() >= 1;}));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_EQ(senders.back()->received(), 0u);
+
+  server->close();
+}
+
 class TCP : public UDP
 {
 };
@@ -511,6 +731,57 @@ TEST(SIGNING, udp_signature_mismatch_is_reported)
   EXPECT_EQ(framing, Framing::bad_signature);
 
   sender->close();
+  receiver->close();
+}
+
+// With signing set up, only a sender that signs with our key is learned.
+TEST(SIGNING, udp_unknown_sender_with_wrong_key_is_not_learned)
+{
+  std::atomic<int> received {0}, rejected {0};
+
+  const std::array<uint8_t, 32> sender_key {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+    0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+    0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11};
+  const std::array<uint8_t, 32> receiver_key {0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+    0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+    0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22};
+
+  auto receiver = std::make_shared<MAVConnUDP>(42, 200, "0.0.0.0", 45048);
+  receiver->setup_signing(receiver_key, true, 1, 1U);
+  receiver->connect(
+    [&](const mavlink_message_t *, const Framing framing) {
+      if (framing == Framing::ok) {
+        received++;
+      } else {
+        rejected++;
+      }
+    });
+
+  auto wrong = std::make_shared<MAVConnUDP>(44, 200, "0.0.0.0", 45049, "localhost", 45048);
+  wrong->setup_signing(sender_key, true, 2, 1U);
+  wrong->connect(MAVConnInterface::ReceivedCb());
+
+  send_heartbeat(wrong.get());
+  send_heartbeat(wrong.get());
+
+  // The frames are reported as rejected, but their sender gets nothing back.
+  EXPECT_TRUE(wait_until([&]() {return rejected >= 2;}));
+  EXPECT_EQ(received, 0);
+  EXPECT_TRUE(receiver->get_remote_endpoints().empty());
+
+  auto right = std::make_shared<MAVConnUDP>(45, 200, "0.0.0.0", 45057, "localhost", 45048);
+  right->setup_signing(receiver_key, true, 3, 1U);
+  right->connect(MAVConnInterface::ReceivedCb());
+
+  send_heartbeat(right.get());
+  EXPECT_TRUE(wait_until([&]() {return received >= 1;}));
+
+  const auto remotes = receiver->get_remote_endpoints();
+  ASSERT_EQ(remotes.size(), 1u);
+  EXPECT_EQ(remotes[0], "127.0.0.1:45057");
+
+  wrong->close();
+  right->close();
   receiver->close();
 }
 

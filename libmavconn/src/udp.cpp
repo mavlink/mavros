@@ -15,8 +15,12 @@
  * @{
  */
 
+#include <algorithm>
 #include <cassert>
+#include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "mavconn/console_bridge_compat.hpp"
 #include "mavconn/thread_utils.hpp"
@@ -76,10 +80,14 @@ MAVConnUDP::MAVConnUDP(
   io_runner(shared_io),
   io_context(io_runner.io()),
   permanent_broadcast(false),
-  remote_exists(false),
+  broadcast_discovery(false),
   socket(io_context),
+  last_prune(steady_clock::now()),
+  has_targets(false),
   tx_in_progress(false),
   tx_q{},
+  tx_target_idx(0),
+  tx_error_count(0),
   rx_buf{}
 {
   using udps = asio::ip::udp::socket;
@@ -90,20 +98,31 @@ MAVConnUDP::MAVConnUDP(
 
   CONSOLE_BRIDGE_logInform(PFXd "Bind address: %s", conn_id, to_string_ss(bind_ep).c_str());
 
-  if (remote_host != "") {
-    if (remote_host != BROADCAST_REMOTE_HOST && remote_host != PERMANENT_BROADCAST_REMOTE_HOST) {
-      remote_exists = resolve_address_udp(io_context, conn_id, remote_host, remote_port, remote_ep);
-    } else {
-      remote_exists = true;
-      remote_ep = udp::endpoint(asio::ip::address_v4::broadcast(), remote_port);
-    }
+  if (remote_host == BROADCAST_REMOTE_HOST || remote_host == PERMANENT_BROADCAST_REMOTE_HOST) {
+    permanent_broadcast = remote_host == PERMANENT_BROADCAST_REMOTE_HOST;
+    broadcast_discovery = !permanent_broadcast;
+    broadcast_ep = udp::endpoint(asio::ip::address_v4::broadcast(), remote_port);
 
-    if (remote_exists) {
+    CONSOLE_BRIDGE_logInform(
+      PFXd "Remote address: %s", conn_id, to_string_ss(broadcast_ep).c_str());
+  } else if (remote_host != "") {
+    udp::endpoint remote_ep;
+
+    if (resolve_address_udp(io_context, conn_id, remote_host, remote_port, remote_ep)) {
       CONSOLE_BRIDGE_logInform(PFXd "Remote address: %s", conn_id, to_string_ss(remote_ep).c_str());
+
+      auto remote = std::make_shared<Remote>();
+      remote->ep = remote_ep;
+      remote->last_rx = steady_clock::now();
+      remote->fixed = true;
+      remote->heard = false;
+      remotes.push_back(std::move(remote));
     } else {
       CONSOLE_BRIDGE_logWarn(PFXd "Remote address resolve failed.", conn_id);
     }
   }
+
+  update_has_targets_locked();
 
   try {
     socket.open(udp::v4());
@@ -115,11 +134,8 @@ MAVConnUDP::MAVConnUDP(
 
     socket.bind(bind_ep);
 
-    if (remote_host == BROADCAST_REMOTE_HOST) {
+    if (permanent_broadcast || broadcast_discovery) {
       socket.set_option(udps::broadcast(true));
-    } else if (remote_host == PERMANENT_BROADCAST_REMOTE_HOST) {
-      socket.set_option(udps::broadcast(true));
-      permanent_broadcast = true;
     }
   } catch (asio::system_error & err) {
     throw DeviceError("udp", err);
@@ -192,27 +208,20 @@ void MAVConnUDP::close()
   }
 }
 
-void MAVConnUDP::send_bytes(const uint8_t * bytes, size_t length)
+template<typename ... Args>
+void MAVConnUDP::enqueue(const char * who, Args && ... args)
 {
-  if (!is_open()) {
-    CONSOLE_BRIDGE_logError(PFXd "send: channel closed!", conn_id);
-    return;
-  }
-
-  if (!remote_exists) {
-    CONSOLE_BRIDGE_logDebug(PFXd "send: Remote not known, message dropped.", conn_id);
-    return;
-  }
-
   bool start_chain = false;
   {
     std::lock_guard<std::mutex> lock(mutex);
 
     if (tx_q.size() >= MAX_TXQ_SIZE) {
-      throw std::length_error("MAVConnUDP::send_bytes: TX queue overflow");
+      throw std::length_error(std::string("MAVConnUDP::") + who + ": TX queue overflow");
     }
 
-    tx_q.emplace_back(bytes, length);
+    tx_q.emplace_back(std::forward<Args>(args)...);
+    // Only the producer that turns the queue from idle to active posts a send
+    // handler; an in-progress chain drains everything enqueued meanwhile.
     if (!tx_in_progress) {
       tx_in_progress = true;
       start_chain = true;
@@ -220,8 +229,23 @@ void MAVConnUDP::send_bytes(const uint8_t * bytes, size_t length)
   }
   if (start_chain) {
     auto sthis = shared_from_this();
-    asio::post(io_context, [sthis]() {sthis->do_sendto(false);});
+    asio::post(io_context, [sthis]() {sthis->do_sendto();});
   }
+}
+
+void MAVConnUDP::send_bytes(const uint8_t * bytes, size_t length)
+{
+  if (!is_open()) {
+    CONSOLE_BRIDGE_logError(PFXd "send: channel closed!", conn_id);
+    return;
+  }
+
+  if (!has_targets) {
+    CONSOLE_BRIDGE_logDebug(PFXd "send: Remote not known, message dropped.", conn_id);
+    return;
+  }
+
+  enqueue("send_bytes", bytes, length);
 }
 
 void MAVConnUDP::send_message(const mavlink_message_t * message)
@@ -233,33 +257,14 @@ void MAVConnUDP::send_message(const mavlink_message_t * message)
     return;
   }
 
-  if (!remote_exists) {
+  if (!has_targets) {
     CONSOLE_BRIDGE_logDebug(PFXd "send: Remote not known, message dropped.", conn_id);
     return;
   }
 
   log_send(PFX, message);
 
-  bool start_chain = false;
-  {
-    std::lock_guard<std::mutex> lock(mutex);
-
-    if (tx_q.size() >= MAX_TXQ_SIZE) {
-      throw std::length_error("MAVConnUDP::send_message: TX queue overflow");
-    }
-
-    tx_q.emplace_back(message);
-    // Only the producer that turns the queue from idle to active posts a send
-    // handler; an in-progress chain drains everything enqueued meanwhile.
-    if (!tx_in_progress) {
-      tx_in_progress = true;
-      start_chain = true;
-    }
-  }
-  if (start_chain) {
-    auto sthis = shared_from_this();
-    asio::post(io_context, [sthis]() {sthis->do_sendto(false);});
-  }
+  enqueue("send_message", message);
 }
 
 void MAVConnUDP::send_message(const mavlink::Message & message, const uint8_t source_compid)
@@ -269,31 +274,14 @@ void MAVConnUDP::send_message(const mavlink::Message & message, const uint8_t so
     return;
   }
 
-  if (!remote_exists) {
+  if (!has_targets) {
     CONSOLE_BRIDGE_logDebug(PFXd "send: Remote not known, message dropped.", conn_id);
     return;
   }
 
   log_send_obj(PFX, message);
 
-  bool start_chain = false;
-  {
-    std::lock_guard<std::mutex> lock(mutex);
-
-    if (tx_q.size() >= MAX_TXQ_SIZE) {
-      throw std::length_error("MAVConnUDP::send_message: TX queue overflow");
-    }
-
-    tx_q.emplace_back(message, get_status_p(), sys_id, source_compid);
-    if (!tx_in_progress) {
-      tx_in_progress = true;
-      start_chain = true;
-    }
-  }
-  if (start_chain) {
-    auto sthis = shared_from_this();
-    asio::post(io_context, [sthis]() {sthis->do_sendto(false);});
-  }
+  enqueue("send_message", message, get_status_p(), sys_id, source_compid);
 }
 
 static inline bool is_transient_udp_error(const asio::error_code & error)
@@ -306,6 +294,179 @@ static inline bool is_transient_udp_error(const asio::error_code & error)
     error == asio::error::would_block;
 }
 
+//! An address we may send to after hearing from it.
+static inline bool is_acceptable_remote(const udp::endpoint & ep)
+{
+  const auto addr = ep.address();
+
+  return ep.port() != 0 &&
+         !addr.is_unspecified() &&
+         !addr.is_multicast() &&
+         addr != asio::ip::address_v4::broadcast();
+}
+
+std::shared_ptr<MAVConnUDP::Remote> MAVConnUDP::find_remote_locked(const udp::endpoint & ep)
+{
+  for (auto & remote : remotes) {
+    if (remote->ep == ep) {
+      return remote;
+    }
+  }
+
+  return {};
+}
+
+void MAVConnUDP::update_has_targets_locked()
+{
+  has_targets = permanent_broadcast || broadcast_discovery || !remotes.empty();
+}
+
+void MAVConnUDP::build_targets_locked(std::vector<udp::endpoint> & targets)
+{
+  targets.clear();
+
+  if (permanent_broadcast) {
+    targets.push_back(broadcast_ep);
+    return;
+  }
+
+  for (const auto & remote : remotes) {
+    if (remote->fixed || remote->heard) {
+      targets.push_back(remote->ep);
+    }
+  }
+
+  // Keep calling until somebody answers.
+  if (targets.empty() && broadcast_discovery) {
+    targets.push_back(broadcast_ep);
+  }
+}
+
+void MAVConnUDP::prune_remotes_locked(steady_clock::time_point now)
+{
+  if (now - last_prune < std::chrono::seconds(1)) {
+    return;
+  }
+  last_prune = now;
+
+  // The most recently heard remote stays, however long it has been silent:
+  // a peer that only listens after its first packet must not lose the stream.
+  std::shared_ptr<Remote> newest;
+  for (const auto & remote : remotes) {
+    if (!remote->fixed && (!newest || remote->last_rx > newest->last_rx)) {
+      newest = remote;
+    }
+  }
+
+  auto it = std::remove_if(
+    remotes.begin(), remotes.end(),
+    [&](const std::shared_ptr<Remote> & remote) {
+      if (remote->fixed || remote == newest || now - remote->last_rx < REMOTE_TIMEOUT) {
+        return false;
+      }
+
+      CONSOLE_BRIDGE_logInform(
+        PFXd "Remote address %s timed out", conn_id, to_string_ss(remote->ep).c_str());
+      return true;
+    });
+  remotes.erase(it, remotes.end());
+
+  update_has_targets_locked();
+}
+
+std::shared_ptr<MAVConnUDP::Remote> MAVConnUDP::add_remote(
+  const udp::endpoint & ep, steady_clock::time_point now)
+{
+  std::lock_guard<std::mutex> lock(mutex);
+
+  const auto learned = std::count_if(
+    remotes.begin(), remotes.end(),
+    [](const std::shared_ptr<Remote> & remote) {return !remote->fixed;});
+
+  if (static_cast<size_t>(learned) >= MAX_REMOTES) {
+    // Make room only at the expense of a remote that went quiet, so that a
+    // flood of new senders cannot push out the peers that keep talking.
+    auto oldest = remotes.end();
+    for (auto it = remotes.begin(); it != remotes.end(); ++it) {
+      if (!(*it)->fixed && (oldest == remotes.end() || (*it)->last_rx < (*oldest)->last_rx)) {
+        oldest = it;
+      }
+    }
+
+    if (oldest == remotes.end() || now - (*oldest)->last_rx < REMOTE_EVICT_MIN_IDLE) {
+      CONSOLE_BRIDGE_logDebug(
+        PFXd "Remote table is full, %s ignored", conn_id, to_string_ss(ep).c_str());
+      return {};
+    }
+
+    CONSOLE_BRIDGE_logInform(
+      PFXd "Remote address %s replaced by %s", conn_id,
+      to_string_ss((*oldest)->ep).c_str(), to_string_ss(ep).c_str());
+    remotes.erase(oldest);
+  } else {
+    CONSOLE_BRIDGE_logInform(PFXd "Remote address: %s", conn_id, to_string_ss(ep).c_str());
+  }
+
+  auto remote = std::make_shared<Remote>();
+  remote->ep = ep;
+  remote->last_rx = now;
+  remote->fixed = false;
+  remote->heard = true;
+  remotes.push_back(remote);
+
+  update_has_targets_locked();
+
+  return remote;
+}
+
+void MAVConnUDP::handle_datagram(size_t bytes_received)
+{
+  const auto now = steady_clock::now();
+  const auto sender = recv_ep;
+
+  iostat_rx_add(bytes_received);
+
+  std::shared_ptr<Remote> remote;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+
+    prune_remotes_locked(now);
+
+    remote = find_remote_locked(sender);
+    if (remote) {
+      remote->last_rx = now;
+      remote->heard = true;
+    }
+  }
+
+  if (remote) {
+    parse_buffer(remote->parser, PFX, rx_buf.data(), bytes_received);
+    return;
+  }
+
+  if (!is_acceptable_remote(sender)) {
+    CONSOLE_BRIDGE_logDebug(
+      PFXd "datagram from %s ignored", conn_id, to_string_ss(sender).c_str());
+    return;
+  }
+
+  // An unknown sender has to prove that it speaks MAVLink before we start
+  // sending to it: a stray or spoofed datagram must not make it a destination.
+  // It is added before its first valid frame is emitted, so a reply reaches it.
+  // Frames that fail the CRC or signature check are still reported as such.
+  RxParser parser;
+  parse_buffer(
+    parser, PFX, rx_buf.data(), bytes_received,
+    [&]() {
+      remote = add_remote(sender, now);
+      return static_cast<bool>(remote);
+    });
+
+  if (remote) {
+    remote->parser = parser;
+  }
+}
+
 void MAVConnUDP::do_recvfrom()
 {
   std::lock_guard<std::mutex> lock(mutex);
@@ -316,7 +477,7 @@ void MAVConnUDP::do_recvfrom()
   auto sthis = shared_from_this();
   socket.async_receive_from(
     buffer(rx_buf),
-    permanent_broadcast ? recv_ep : remote_ep,
+    recv_ep,
     [sthis](error_code error, size_t bytes_transferred) {
       if (error) {
         if (error == asio::error::operation_aborted || !sthis->is_open()) {
@@ -334,29 +495,33 @@ void MAVConnUDP::do_recvfrom()
         return;
       }
 
-      if (!sthis->permanent_broadcast && sthis->remote_ep != sthis->last_remote_ep) {
-        CONSOLE_BRIDGE_logInform(
-          PFXd "Remote address: %s", sthis->conn_id,
-          to_string_ss(sthis->remote_ep).c_str());
-        sthis->remote_exists = true;
-        sthis->last_remote_ep = sthis->remote_ep;
-      }
-
-      sthis->parse_buffer(PFX, sthis->rx_buf.data(), sthis->rx_buf.size(), bytes_transferred);
+      sthis->handle_datagram(bytes_transferred);
       sthis->do_recvfrom();
     });
 }
 
-void MAVConnUDP::do_sendto(bool check_tx_state)
+void MAVConnUDP::do_sendto()
 {
-  if (check_tx_state && tx_in_progress) {
-    return;
-  }
-
   std::lock_guard<std::mutex> lock(mutex);
-  if (!is_open() || tx_q.empty()) {
-    tx_in_progress = false;
-    return;
+
+  for (;; ) {
+    if (!is_open() || tx_q.empty()) {
+      tx_in_progress = false;
+      return;
+    }
+
+    if (tx_target_idx == 0) {
+      prune_remotes_locked(steady_clock::now());
+      build_targets_locked(tx_targets);
+    }
+
+    if (tx_target_idx < tx_targets.size()) {
+      break;
+    }
+
+    // nobody to send that one to
+    tx_q.pop_front();
+    tx_target_idx = 0;
   }
 
   tx_in_progress = true;
@@ -364,31 +529,29 @@ void MAVConnUDP::do_sendto(bool check_tx_state)
   auto & buf_ref = tx_q.front();
   socket.async_send_to(
     buffer(buf_ref.dpos(), buf_ref.nbytes()),
-    remote_ep,
-    [sthis, &buf_ref](error_code error, size_t bytes_transferred) {
-      assert(ssize_t(bytes_transferred) <= buf_ref.len);
-
-      bool drop_front = false;
+    tx_targets[tx_target_idx],
+    [sthis](error_code error, size_t bytes_transferred) {
       if (error) {
         if (error == asio::error::operation_aborted || !sthis->is_open()) {
           return;
         }
-        if (is_transient_udp_error(error)) {
-          CONSOLE_BRIDGE_logWarn(
-            PFXd "sendto: %s, dropping datagram", sthis->conn_id,
-            error.message().c_str());
-          drop_front = true;
-        } else {
+        if (error == asio::error::bad_descriptor || error == asio::error::not_socket) {
           CONSOLE_BRIDGE_logError(PFXd "sendto: %s", sthis->conn_id, error.message().c_str());
           sthis->close();
           return;
         }
-      }
 
-      if (!drop_front) {
+        // The destination may be one we learned from the network. An error for
+        // one datagram to one remote is not a reason to take the link down.
+        if (sthis->tx_error_count++ % 1000 == 0) {
+          CONSOLE_BRIDGE_logWarn(
+            PFXd "sendto: %s, dropping datagram (%zu errors)", sthis->conn_id,
+            error.message().c_str(), sthis->tx_error_count);
+        }
+      } else {
         sthis->iostat_tx_add(bytes_transferred);
       }
-      bool continue_send = false;
+
       {
         std::lock_guard<std::mutex> lock(sthis->mutex);
 
@@ -397,31 +560,29 @@ void MAVConnUDP::do_sendto(bool check_tx_state)
           return;
         }
 
-        if (drop_front) {
+        // A datagram is sent whole or not at all, move on to the next remote.
+        if (++sthis->tx_target_idx >= sthis->tx_targets.size()) {
           sthis->tx_q.pop_front();
-        } else {
-          buf_ref.pos += bytes_transferred;
-          if (buf_ref.nbytes() == 0) {
-            sthis->tx_q.pop_front();
-          }
-        }
-
-        if (!sthis->tx_q.empty()) {
-          continue_send = true;
-        } else {
-          sthis->tx_in_progress = false;
+          sthis->tx_target_idx = 0;
         }
       }
 
-      if (continue_send) {
-        asio::post(sthis->io_context, [sthis]() {sthis->do_sendto(false);});
-      }
+      sthis->do_sendto();
     });
 }
 
-std::string MAVConnUDP::get_remote_endpoint() const
+std::vector<std::string> MAVConnUDP::get_remote_endpoints()
 {
-  return to_string_ss(remote_ep);
+  std::lock_guard<std::mutex> lock(mutex);
+  std::vector<udp::endpoint> targets;
+  std::vector<std::string> ret;
+
+  build_targets_locked(targets);
+  for (const auto & ep : targets) {
+    ret.push_back(to_string_ss(ep));
+  }
+
+  return ret;
 }
 
 }  // namespace mavconn

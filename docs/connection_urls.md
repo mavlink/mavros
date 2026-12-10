@@ -28,8 +28,8 @@ Examples
 udp://0.0.0.0:14555@127.0.0.1:14550
 ```
 
-**UDP, only bind the loopback port** (remote is filled in from the first
-incoming packet - the classic "GCS discovers FCU" setup):
+**UDP, only bind the loopback port** (remotes are learned from incoming
+packets - the classic "GCS discovers FCU" setup):
 
 ```
 udp://127.0.0.1:14555@
@@ -40,6 +40,19 @@ udp://127.0.0.1:14555@
 ```
 udp-b://0.0.0.0:14555@:14550
 ```
+
+A UDP link serves several remotes at once, and sends every outgoing message to
+all of them:
+
+  - the remote given in the URL is always a destination;
+  - a sender is added once it delivers a valid MAVLink frame (a correctly signed
+    one, if signing is set up). It does not replace the remotes already known;
+  - up to 16 senders are learned, a learned one that stays silent for 30 seconds
+    is forgotten (the most recently heard one is kept);
+  - `udp-b` broadcasts while no remote is known, `udp-pb` only ever broadcasts.
+
+Binding to `0.0.0.0` accepts senders from any network the host is attached to.
+Bind to a specific address, and use signing, when that network is not trusted.
 
 **TCP client** - MAVROS dials out to the autopilot (the autopilot is the server):
 

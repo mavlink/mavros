@@ -135,6 +135,43 @@ void MAVConnInterface::parse_buffer(
   }
 }
 
+void MAVConnInterface::parse_buffer(
+  RxParser & parser, const char * pfx, const uint8_t * buf, size_t bytes_received,
+  const FirstValidCb & on_first_valid)
+{
+  mavlink::mavlink_message_t message;
+  bool unproven = static_cast<bool>(on_first_valid);
+
+  // Signing is configured per link, the parser state only borrows it.
+  parser.status.signing = m_rx_parse_status.signing;
+  parser.status.signing_streams = m_rx_parse_status.signing_streams;
+
+  for (; bytes_received > 0; bytes_received--) {
+    auto c = *buf++;
+
+    auto msg_received = static_cast<Framing>(mavlink::mavlink_frame_char_buffer(
+        &parser.buffer, &parser.status, c,
+        &message, &m_rx_status));
+
+    if (msg_received == Framing::incomplete) {
+      continue;
+    }
+
+    if (unproven && msg_received == Framing::ok) {
+      if (!on_first_valid()) {
+        return;
+      }
+      unproven = false;
+    }
+
+    log_recv(pfx, message, msg_received);
+
+    if (message_received_cb) {
+      message_received_cb(&message, msg_received);
+    }
+  }
+}
+
 void MAVConnInterface::log_recv(const char * pfx, mavlink_message_t & msg, Framing framing)
 {
   const char * framing_str =

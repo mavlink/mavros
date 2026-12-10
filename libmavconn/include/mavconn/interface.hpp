@@ -343,6 +343,35 @@ protected:
    */
   void parse_buffer(const char * pfx, uint8_t * buf, const size_t bufsize, size_t bytes_received);
 
+  /**
+   * @brief Receive parser state of one byte stream.
+   *
+   * A link that receives from several peers (UDP) keeps one per peer, so that
+   * a partial or malformed frame from one cannot corrupt frames of another.
+   */
+  struct RxParser
+  {
+    mavlink::mavlink_status_t status {};
+    mavlink::mavlink_message_t buffer {};
+  };
+
+  //! Called on the first valid frame of a buffer; return false to stop parsing it.
+  using FirstValidCb = std::function<bool (void)>;
+
+  /**
+   * Parse buffer with an externally kept parser state and emit message_received.
+   *
+   * @param[in] on_first_valid  if set, called once for the first frame that
+   *                            parses as Framing::ok, before it is emitted.
+   *                            Returning false drops that frame and the rest
+   *                            of the buffer.
+   *
+   * Does not account the bytes in iostat, the caller does.
+   */
+  void parse_buffer(
+    RxParser & parser, const char * pfx, const uint8_t * buf, size_t bytes_received,
+    const FirstValidCb & on_first_valid = FirstValidCb());
+
   void iostat_tx_add(size_t bytes);
   void iostat_rx_add(size_t bytes);
 
