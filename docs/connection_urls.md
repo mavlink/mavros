@@ -99,6 +99,23 @@ udp://0.0.0.0:14550@/?max_peers=64
 tcp-l://0.0.0.0:5760/?max_peers=4
 ```
 
+`?batch=on` lets a UDP link put several messages into one datagram:
+
+```
+udp://0.0.0.0:14555@192.168.1.10:14550/?batch=on
+```
+
+- Only messages that are already waiting to be sent to the same peer are
+  packed; nothing is delayed to fill a datagram. An idle link behaves as
+  without the option, a busy one makes fewer system calls and spends less
+  on IP/UDP headers.
+- A datagram is at most 1232 bytes (the IPv6 minimum MTU of 1280 less the
+  headers), so it is not fragmented on the way. `?batch=<bytes>` sets a
+  smaller limit, down to one full frame (280).
+- It is off by default: the receiver has to parse a datagram as a stream of
+  messages. PX4, ArduPilot, QGroundControl, pymavlink and MAVROS do; a
+  receiver that expects one message per datagram does not.
+
 Binding to `0.0.0.0` accepts senders from any network the host is attached to.
 Bind to a specific address when that network is not trusted: anyone who can
 send a valid frame to the port becomes a peer.

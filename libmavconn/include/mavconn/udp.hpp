@@ -77,6 +77,11 @@ public:
    * more destination for each outgoing message.
    */
   static constexpr size_t DEFAULT_MAX_PEERS = 16;
+  /**
+   * Largest datagram payload made by batching: the IPv6 minimum MTU of 1280
+   * less the IPv6 and UDP headers, which passes any path unfragmented.
+   */
+  static constexpr size_t MAX_BATCH_SIZE = 1232;
   //! Destinations of one message kept without a heap allocation.
   static constexpr size_t INLINE_TARGETS = 8;
   //! With the table full, a new sender may replace a remote silent for that long.
@@ -91,6 +96,11 @@ public:
    *                         its execution/threading lifecycle.
    * @param[in] max_peers    limit of remotes learned from incoming traffic,
    *                         the remote given here does not count
+   * @param[in] batch_size   0: one message per datagram. Otherwise messages
+   *                         waiting in the queue for the same destination are
+   *                         sent together, up to that many bytes per datagram
+   *                         (at most MAX_BATCH_SIZE). Nothing is held back to
+   *                         fill a datagram.
    */
   MAVConnUDP(
     uint8_t system_id = 1, uint8_t component_id = MAV_COMP_ID_UDP_BRIDGE,
@@ -98,7 +108,8 @@ public:
     std::string remote_host = DEFAULT_REMOTE_HOST,
     uint16_t remote_port = DEFAULT_REMOTE_PORT,
     asio::io_context * shared_io = nullptr,
-    size_t max_peers = DEFAULT_MAX_PEERS);
+    size_t max_peers = DEFAULT_MAX_PEERS,
+    size_t batch_size = 0);
 
   virtual ~MAVConnUDP();
 
@@ -145,6 +156,7 @@ private:
   bool permanent_broadcast;
   bool broadcast_discovery;
   const size_t max_peers;
+  const size_t batch_size;
 
   asio::ip::udp::socket socket;
   asio::ip::udp::endpoint recv_ep;      //!< sender of the datagram in rx_buf
@@ -176,6 +188,9 @@ private:
   using TargetList = utils::InlineVector<asio::ip::udp::endpoint, INLINE_TARGETS>;
   TargetList tx_targets;
   size_t tx_target_idx;
+  //! Messages from the head of tx_q that make the datagram being sent.
+  size_t tx_batch_count;
+  std::vector<asio::const_buffer> tx_bufs;
   size_t tx_error_count;
   //! A UDP read returns one whole datagram and drops what does not fit.
   std::array<uint8_t, 65536> rx_buf;

@@ -396,6 +396,26 @@ public:
     return count;
   }
 
+  //! Sizes of the datagrams waiting in the socket, and their bytes in order.
+  std::vector<size_t> drain(std::vector<uint8_t> & bytes)
+  {
+    std::vector<size_t> sizes;
+    std::array<uint8_t, 2048> buf;
+    asio::ip::udp::endpoint from;
+    asio::error_code ec;
+
+    socket.non_blocking(true);
+    for (;; ) {
+      const size_t n = socket.receive_from(asio::buffer(buf), from, 0, ec);
+      if (ec || n == 0) {
+        break;
+      }
+      sizes.push_back(n);
+      bytes.insert(bytes.end(), buf.begin(), buf.begin() + n);
+    }
+    return sizes;
+  }
+
   std::string endpoint()
   {
     return "127.0.0.1:" + std::to_string(socket.local_endpoint().port());
@@ -840,6 +860,69 @@ TEST(UDP_REMOTES, max_peers_from_url)
 
   server->close();
   wide->close();
+}
+
+// With ?batch= the messages waiting in the queue share datagrams.
+TEST(UDP_REMOTES, batch_packs_queued_messages)
+{
+  // few enough to fit the receiving socket buffer even one per datagram
+  const size_t count = 150;
+  const size_t frame_len = heartbeat_frame(1).size();
+
+  for (const char * query : {"", "?batch=on", "?batch=300"}) {
+    RawUDP gcs;
+    auto link = MAVConnInterface::open_url_no_connect(
+      "udp://127.0.0.1:45066@" + gcs.endpoint() + "/" + query);
+    link->connect(MAVConnInterface::ReceivedCb());
+
+    std::vector<uint8_t> bytes;
+    std::vector<size_t> sizes;
+
+    // faster than the link can send them one by one; the receiver is emptied
+    // on the way, its socket buffer does not hold that many small datagrams
+    for (size_t i = 0; i < count; i++) {
+      send_heartbeat(link.get());
+      if (i % 25 == 24) {
+        auto got = gcs.drain(bytes);
+        sizes.insert(sizes.end(), got.begin(), got.end());
+      }
+    }
+    ASSERT_TRUE(
+      wait_until(
+        [&]() {
+          auto got = gcs.drain(bytes);
+          sizes.insert(sizes.end(), got.begin(), got.end());
+          return bytes.size() >= count * frame_len;
+        }));
+
+    // nothing lost, nothing cut: the stream is the messages in order
+    ASSERT_EQ(bytes.size(), count * frame_len) << query;
+    for (size_t i = 0; i < count; i++) {
+      EXPECT_EQ(bytes[i * frame_len], 0xFD);
+      EXPECT_EQ(bytes[i * frame_len + 4], static_cast<uint8_t>(bytes[4] + i)) << "sequence";
+    }
+
+    const size_t limit = std::string(query).empty() ? frame_len :
+      std::string(query) == "?batch=on" ? MAVConnUDP::MAX_BATCH_SIZE : 300;
+    for (size_t size : sizes) {
+      EXPECT_LE(size, limit) << query;
+      EXPECT_EQ(size % frame_len, 0u) << "whole messages only";
+    }
+    if (std::string(query).empty()) {
+      EXPECT_EQ(sizes.size(), count);
+    } else {
+      EXPECT_LT(sizes.size(), count) << query;
+    }
+
+    link->close();
+  }
+
+  MAVConnInterface::Ptr bad;
+  EXPECT_THROW(bad = MAVConnInterface::open_url_no_connect("udp://:45067@/?batch=100"),
+    DeviceError);
+  EXPECT_THROW(bad = MAVConnInterface::open_url_no_connect("udp://:45067@/?batch=1500"),
+    DeviceError);
+  EXPECT_THROW(bad = MAVConnInterface::open_url_no_connect("udp://:45067@/?batch=x"), DeviceError);
 }
 
 TEST(UTILS, inline_vector)
@@ -1533,6 +1616,49 @@ TEST(WSS, link_echo_and_verification)
 
   EXPECT_EQ(untrusting_rx, 0);
   client->close();
+  server->close();
+}
+
+// Mutual TLS: with ca= the server lets in only clients that hold a
+// certificate signed by that CA.
+TEST(WSS, server_requires_client_certificate)
+{
+  if (!detail::tls_supported()) {
+    GTEST_SKIP() << "libmavconn is built without TLS";
+  }
+
+  // the self-signed test certificate is its own CA; the other one is a stranger
+  TestCert tc, other;
+  std::atomic<int> server_rx {0};
+
+  auto server = MAVConnInterface::open_url_no_connect(
+    "wss-l://127.0.0.1:57626/?cert=" + tc.cert + "&key=" + tc.key + "&ca=" + tc.cert);
+  server->connect([&](const mavlink_message_t *, const Framing) {server_rx++;});
+
+  // no certificate
+  auto anonymous = MAVConnInterface::open_url_no_connect("wss://localhost:57626/?ca=" + tc.cert);
+  anonymous->connect(MAVConnInterface::ReceivedCb());
+  // a certificate the server's CA did not sign
+  auto stranger = MAVConnInterface::open_url_no_connect(
+    "wss://localhost:57626/?ca=" + tc.cert + "&cert=" + other.cert + "&key=" + other.key);
+  stranger->connect(MAVConnInterface::ReceivedCb());
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  EXPECT_FALSE(anonymous->is_connected());
+  EXPECT_FALSE(stranger->is_connected());
+  EXPECT_TRUE(server->get_peers().empty());
+  anonymous->close();
+  stranger->close();
+
+  auto member = MAVConnInterface::open_url_no_connect(
+    "wss://localhost:57626/?ca=" + tc.cert + "&cert=" + tc.cert + "&key=" + tc.key);
+  member->connect(MAVConnInterface::ReceivedCb());
+  ASSERT_TRUE(wait_until([&]() {return member->is_connected();}, std::chrono::seconds(5)));
+  EXPECT_EQ(server->get_peers().size(), 1u);
+  send_heartbeat(member.get());
+  EXPECT_TRUE(wait_until([&]() {return server_rx == 1;}));
+
+  member->close();
   server->close();
 }
 

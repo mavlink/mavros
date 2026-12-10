@@ -504,6 +504,46 @@ static size_t url_parse_max_peers(QueryArgs & args, size_t def_value)
   return static_cast<size_t>(parsed);
 }
 
+/**
+ * Take ?batch=on|off|<bytes> out of the arguments: the largest UDP datagram
+ * made of several messages, 0 when each message gets its own.
+ */
+static size_t url_parse_batch(QueryArgs & args)
+{
+  auto it = args.find("batch");
+  if (it == args.end()) {
+    return 0;
+  }
+
+  const std::string value = it->second;
+  args.erase(it);
+
+  if (value == "on" || value == "true" || value == "1") {
+    return MAVConnUDP::MAX_BATCH_SIZE;
+  }
+  if (value == "off" || value == "false" || value == "0") {
+    return 0;
+  }
+
+  size_t pos = 0;
+  int parsed = 0;
+  const std::string err = "invalid batch value: '" + value + "'";
+  try {
+    parsed = std::stoi(value, &pos);
+  } catch (const std::exception &) {
+    throw DeviceError("url", err.c_str());
+  }
+
+  // no point below one full frame, and no fragmentation above the limit
+  if (pos != value.size() || parsed < MAVLINK_MAX_PACKET_LEN ||
+    static_cast<size_t>(parsed) > MAVConnUDP::MAX_BATCH_SIZE)
+  {
+    throw DeviceError("url", err.c_str());
+  }
+
+  return static_cast<size_t>(parsed);
+}
+
 static void url_warn_unknown(const QueryArgs & args)
 {
   for (const auto & kv : args) {
@@ -602,6 +642,7 @@ static MAVConnInterface::Ptr url_parse_udp(
     MAVConnUDP::DEFAULT_REMOTE_PORT);
   url_parse_query(query, system_id, component_id, &args);
   const auto max_peers = url_parse_max_peers(args, MAVConnUDP::DEFAULT_MAX_PEERS);
+  const auto batch_size = url_parse_batch(args);
   url_warn_unknown(args);
 
   if (is_udpb) {
@@ -613,7 +654,7 @@ static MAVConnInterface::Ptr url_parse_udp(
   return std::make_shared<MAVConnUDP>(
     system_id, component_id,
     bind_host, bind_port,
-    remote_host, remote_port, shared_io, max_peers);
+    remote_host, remote_port, shared_io, max_peers, batch_size);
 }
 
 static MAVConnInterface::Ptr url_parse_tcp_client(

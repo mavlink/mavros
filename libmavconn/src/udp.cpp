@@ -76,13 +76,14 @@ MAVConnUDP::MAVConnUDP(
   uint8_t system_id, uint8_t component_id,
   std::string bind_host, uint16_t bind_port,
   std::string remote_host, uint16_t remote_port, asio::io_context * shared_io,
-  size_t max_peers_)
+  size_t max_peers_, size_t batch_size_)
 : MAVConnInterface(system_id, component_id),
   io_runner(shared_io),
   io_context(io_runner.io()),
   permanent_broadcast(false),
   broadcast_discovery(false),
   max_peers(max_peers_),
+  batch_size(std::min(batch_size_, MAX_BATCH_SIZE)),
   socket(io_context),
   last_peer_id(PEER_ANY),
   gone_rx_success_count(0),
@@ -90,6 +91,7 @@ MAVConnUDP::MAVConnUDP(
   tx_in_progress(false),
   tx_q{},
   tx_target_idx(0),
+  tx_batch_count(1),
   tx_error_count(0),
   rx_buf{}
 {
@@ -618,11 +620,30 @@ void MAVConnUDP::do_sendto()
     tx_target_idx = 0;
   }
 
+  // The datagram is put together once and goes to each target unchanged.
+  // Batching takes what is already waiting for the same destination: under
+  // load that saves a system call and the IP/UDP headers per message, and an
+  // idle link sends each message at once as before.
+  if (tx_target_idx == 0) {
+    const PeerId peer = tx_q.front().peer;
+    size_t total = 0;
+
+    tx_bufs.clear();
+    for (auto & item : tx_q) {
+      const size_t nbytes = item.buf.nbytes();
+      if (!tx_bufs.empty() && (item.peer != peer || total + nbytes > batch_size)) {
+        break;
+      }
+      tx_bufs.emplace_back(item.buf.dpos(), nbytes);
+      total += nbytes;
+    }
+    tx_batch_count = tx_bufs.size();
+  }
+
   tx_in_progress = true;
   auto sthis = shared_from_this();
-  auto & buf_ref = tx_q.front().buf;
   socket.async_send_to(
-    buffer(buf_ref.dpos(), buf_ref.nbytes()),
+    tx_bufs,
     tx_targets[tx_target_idx],
     [sthis](error_code error, size_t bytes_transferred) {
       if (error) {
@@ -656,7 +677,9 @@ void MAVConnUDP::do_sendto()
 
         // A datagram is sent whole or not at all, move on to the next remote.
         if (++sthis->tx_target_idx >= sthis->tx_targets.size()) {
-          sthis->tx_q.pop_front();
+          sthis->tx_q.erase(
+            sthis->tx_q.begin(),
+            sthis->tx_q.begin() + std::min(sthis->tx_batch_count, sthis->tx_q.size()));
           sthis->tx_target_idx = 0;
         }
       }
