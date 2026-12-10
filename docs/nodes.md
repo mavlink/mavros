@@ -294,11 +294,11 @@ Launch files
 Launch files are provided for use with common FCUs, in particular
 [Pixhawk](https://pixhawk.org/):
 
-  - [px4.launch](https://github.com/mavlink/mavros/blob/master/mavros/launch/px4.launch) - for use with the PX4 Autopilot
+  - [px4.launch](https://github.com/mavlink/mavros/blob/ros2/mavros/launch/px4.launch) - for use with the PX4 Autopilot
     (for VTOL, multicopters and planes)
-  - [apm.launch](https://github.com/mavlink/mavros/blob/master/mavros/launch/apm.launch) - for use with ArduPilot flight stacks
+  - [apm.launch](https://github.com/mavlink/mavros/blob/ros2/mavros/launch/apm.launch) - for use with ArduPilot flight stacks
     (e.g. all versions of ArduPlane, ArduCopter, …)
-  - [test_compose.launch.py](https://github.com/mavlink/mavros/blob/master/mavros/launch/test_compose.launch.py) - loads
+  - [test_compose.launch.py](https://github.com/mavlink/mavros/blob/ros2/mavros/launch/test_compose.launch.py) - loads
     `mavros::router::Router` and one or two `mavros::uas::UAS` nodes as composable
     nodes into a component container.
 
@@ -399,7 +399,7 @@ And publishes `joint_states` (`sensor_msgs/JointState`).
 
 Configuration is given in a single `config` parameter (a YAML mapping of joint
 name to RC channel settings). See the example below and the shipped
-[servo\_state\_publisher.yaml](https://github.com/mavlink/mavros/blob/master/mavros_extras/launch/servo_state_publisher.yaml):
+[servo\_state\_publisher.yaml](https://github.com/mavlink/mavros/blob/ros2/mavros_extras/launch/servo_state_publisher.yaml):
 
 ```yaml
 aileron:

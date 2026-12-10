@@ -1,7 +1,7 @@
 Connection URLs
 ===============
 
-Both MAVROS and the underlying [libmavconn](https://github.com/mavlink/mavros/blob/master/libmavconn/README.md) transport
+Both MAVROS and the underlying [libmavconn](https://github.com/mavlink/mavros/blob/ros2/libmavconn/README.md) transport
 describe a link to an autopilot or ground station with a single URL. You can use
 any supported type for the FCU and GCS connections.
 
@@ -20,7 +20,7 @@ Supported schemas
   - WebSocket client: `ws://[server_host][:port][/path][?ids=sysid,compid]`
   - WebSocket server: `ws-l://[bind_host][:port][/?ids=sysid,compid]`
   - WebSocket over TLS client: `wss://[server_host][:port][/path][?ca=file&cert=file&key=file&verify=peer|none&ids=sysid,compid]`
-  - WebSocket over TLS server: `wss-l://[bind_host][:port]/?cert=file&key=file[&ca=file&ids=sysid,compid]`
+  - WebSocket over TLS server: `wss-l://[bind_host][:port]/?cert=file&key=file[&ca=file&verify=peer|none&ids=sysid,compid]`
 
 
 Examples
@@ -43,6 +43,34 @@ udp://127.0.0.1:14555@
 
 ```
 udp-b://0.0.0.0:14555@:14550
+```
+
+**TCP client** - MAVROS dials out to the autopilot (the autopilot is the server):
+
+```
+tcp://192.168.60.192:5760
+```
+
+**TCP server** - MAVROS listens and waits for the autopilot to connect:
+
+```
+tcp-l://0.0.0.0:5760
+```
+
+**Serial autopilot** on `/dev/ttyUSB0` at 57600 baud:
+
+```
+/dev/ttyUSB0:57600
+```
+or, with explicit MAVLink ids
+```
+serial:///dev/ttyUSB0:57600?ids=1,190
+```
+
+**Serial with hardware flow control**:
+
+```
+serial-hwfc:///dev/ttyTHS1:921600
 ```
 
 **WebSocket client** - same as the TCP client, MAVLink in WebSocket frames:
@@ -204,34 +232,6 @@ TLS needs libmavconn built with OpenSSL. Without it a `wss` URL is rejected
 with an error when the link is opened. Certificate files are read once, when
 the link is opened.
 
-**TCP client** - MAVROS dials out to the autopilot (the autopilot is the server):
-
-```
-tcp://192.168.60.192:5760
-```
-
-**TCP server** - MAVROS listens and waits for the autopilot to connect:
-
-```
-tcp-l://0.0.0.0:5760
-```
-
-**Serial autopilot** on `/dev/ttyUSB0` at 57600 baud:
-
-```
-/dev/ttyUSB0:57600
-```
-or, with explicit MAVLink ids
-```
-serial:///dev/ttyUSB0:57600?ids=1,190
-```
-
-**Serial with hardware flow control**:
-
-```
-serial-hwfc:///dev/ttyTHS1:921600
-```
-
 
 Notes
 -----
@@ -239,7 +239,7 @@ Notes
   - Ids from URL override the value given by `system_id` & `component_id` parameters.
   - `bind_host` - default `0.0.0.0` - i.e. IPv4 ANY (bind to all local interfaces).
   - UDP default ports: 14555 @ 14550 (bind port 14555, remote 14550).
-  - UDP remote address is updated every time with each incoming packet on the bind port.
+  - UDP remotes are learned from incoming packets and kept side by side, see [UDP remotes](#udp-remotes).
   - TCP default port: 5760.
 
 
@@ -279,8 +279,10 @@ default if you omit it. See the defaults in the [notes](#notes) above.
 The optional `?ids=` tail
 -------------------------
 
-Everything after the `?` is a set of query options, currently only the MAVLink
-addresses:
+Everything after the `?` is a set of query options. `ids` sets the MAVLink
+addresses; the others are `max_peers` and `batch` (see [UDP remotes](#udp-remotes),
+[TCP and WebSocket](#tcp-and-websocket)) and the [TLS arguments](#tls-arguments).
+An unknown option is reported with a warning.
 
 ```
 udp://0.0.0.0:14555@127.0.0.1:14550?ids=1,190

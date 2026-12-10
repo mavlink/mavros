@@ -120,13 +120,13 @@ roslaunch test_mavros apm_local_position_test.launch
 
 ### Screen capture for IMU test (youtube video)
 
-[![APM SITL imu test video](http://img.youtube.com/vi/mUIptiNbmS4/0.jpg)](http://www.youtube.com/watch?v=mUIptiNbmS4)
+[![APM SITL imu test video](https://img.youtube.com/vi/mUIptiNbmS4/0.jpg)](https://www.youtube.com/watch?v=mUIptiNbmS4)
 
 
 ### Screen capture for URDF model test
 
-[![APM SITL urdf test video](http://img.youtube.com/vi/r_IOGkmy5ZY/0.jpg)](https://www.youtube.com/watch?v=r_IOGkmy5ZY)
+[![APM SITL urdf test video](https://img.youtube.com/vi/r_IOGkmy5ZY/0.jpg)](https://www.youtube.com/watch?v=r_IOGkmy5ZY)
 
 
-[apm-sitl-wiki]: http://dev.ardupilot.com/wiki/setting-up-sitl-on-linux/
-[px4-sitl-wiki]: https://pixhawk.org/dev/ros/sitl
+[apm-sitl-wiki]: https://ardupilot.org/dev/docs/setting-up-sitl-on-linux.html
+[px4-sitl-wiki]: https://docs.px4.io/main/en/ros/mavros_installation.html

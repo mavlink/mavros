@@ -57,7 +57,7 @@ sudo apt install -y python3-vcstool python3-rosinstall-generator python3-osrf-py
 
 ### Create the workspace (_unneeded if you already have it_)
 ```shell
-source /opt/ros/kilted/setup.bash
+source /opt/ros/lyrical/setup.bash
 mkdir -p ~/ros2_ws/src
 cd ~/ros2_ws
 ```
@@ -135,5 +135,5 @@ After container creation, dependencies and tools are bootstrapped automatically 
 
 [kinst]: https://docs.ros.org/en/lyrical/Installation.html
 [asio]: https://think-async.com/Asio/
-[eigen]: https://eigen.tuxfamily.org/
+[eigen]: https://libeigen.gitlab.io/
 [geolib]: https://geographiclib.sourceforge.io/

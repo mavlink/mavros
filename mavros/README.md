@@ -47,6 +47,6 @@ ros2 launch mavros px4.launch
 [qgc]: https://qgroundcontrol.com/
 [pixhawk]: https://pixhawk.org/
 [px4]: https://px4.io/
-[apm]: https://ardupilot.com/
+[apm]: https://ardupilot.org/
 [ml]: https://mavlink.io/en/
-[mrext]: https://github.com/mavlink/mavros/tree/master/mavros_extras
+[mrext]: https://github.com/mavlink/mavros/tree/ros2/mavros_extras
