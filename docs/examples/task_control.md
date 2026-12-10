@@ -129,7 +129,7 @@ source install/setup.bash
 
   <dt><strong>Step 2:</strong> Launch MAVROS with SITL (ArduPilot Example)</dt>
   <dd>
-  <pre><code>ros2 launch mavros apm.launch.py fcu_url:=udp://:14540@</code></pre>
+  <pre><code>ros2 launch mavros apm.launch fcu_url:=udp://:14540@</code></pre>
   </dd>
 
   <dt><strong>Step 3:</strong> Run the Example Node</dt>

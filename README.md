@@ -64,7 +64,7 @@ Launch the bridge against a flight controller (or a simulated one):
 
 ```shell
 ros2 launch mavros node.launch \
-  fcu_url:=udp://127.0.0.1:14550@127.0.0.1:14557
+  fcu_url:=udp://:14540@
 ```
 
 Then inspect the sensor stream:
