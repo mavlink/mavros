@@ -16,6 +16,7 @@
  */
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -338,7 +339,7 @@ public:
   {
     std::lock_guard<std::mutex> lock(mutex);
 
-    if (voltage < 0.0f) {
+    if (std::isnan(voltage) || voltage < 0.0f) {
       stat.summary(DiagnosticStatus::ERROR, "No data");
     } else if (voltage < min_voltage) {
       stat.summary(DiagnosticStatus::WARN, "Low voltage");
@@ -346,9 +347,21 @@ public:
       stat.summary(DiagnosticStatus::OK, "Normal");
     }
 
-    stat.addf("Voltage", "%.2f", voltage);
-    stat.addf("Current", "%.1f", current);
-    stat.addf("Remaining", "%.1f", remaining * 100.0f);
+    if (std::isnan(voltage)) {
+      stat.add("Voltage", "unknown");
+    } else {
+      stat.addf("Voltage", "%.2f", voltage);
+    }
+    if (std::isnan(current)) {
+      stat.add("Current", "unknown");
+    } else {
+      stat.addf("Current", "%.1f", current);
+    }
+    if (std::isnan(remaining)) {
+      stat.add("Remaining", "unknown");
+    } else {
+      stat.addf("Remaining", "%.1f", remaining * 100.0f);
+    }
     const int nr_cells = cell_voltage.size();
     if (nr_cells > 1) {
       for (int i = 1; i <= nr_cells; ++i) {
@@ -502,7 +515,8 @@ public:
     conn_heartbeat_mav_type(MAV_TYPE::ONBOARD_CONTROLLER),
     version_retries(RETRIES_COUNT),
     disable_diag(false),
-    has_battery_status0(false)
+    has_battery_status0(false),
+    battery_voltage(NAN)
   {
     batt_diag.reserve(MAX_NR_BATTERY_STATUS);
     batt_diag.emplace_back("Battery");
@@ -1019,9 +1033,11 @@ private:
       return;
     }
 
-    float volt = stat.voltage_battery / 1000.0f;                // mV
-    float curr = stat.current_battery / 100.0f;                 // 10 mA or -1
-    float rem = stat.battery_remaining / 100.0f;                // or -1
+    // MAVLink marks unknown with UINT16_MAX / -1; BatteryState wants NaN for
+    // unmeasured current / percentage and a real pack voltage.
+    float volt = (stat.voltage_battery == UINT16_MAX) ? NAN : stat.voltage_battery / 1000.0f;
+    float curr = (stat.current_battery == -1) ? NAN : stat.current_battery / 100.0f;
+    float rem = (stat.battery_remaining == -1) ? NAN : stat.battery_remaining / 100.0f;
 
     battery_voltage = volt;
     sys_diag.set(stat);
@@ -1049,12 +1065,20 @@ private:
       return;
     }
 
-    batt_diag[0].set(volt, curr, rem);
+    // Diagnostic current uses the same sign as the published message.
+    float diag_curr = std::isnan(curr) ? NAN : -curr;
+    batt_diag[0].set(volt, diag_curr, rem);
+
+    // No real voltage: the diagnostic reports "No data"; do not publish a
+    // BatteryState with a placeholder voltage.
+    if (std::isnan(volt)) {
+      return;
+    }
 
     auto batt_msg = BatteryMsg();
     batt_msg.header.stamp = node->now();
     batt_msg.voltage = volt;
-    batt_msg.current = -curr;
+    batt_msg.current = diag_curr;
     batt_msg.charge = NAN;
     batt_msg.capacity = NAN;
     batt_msg.design_capacity = NAN;
@@ -1177,11 +1201,11 @@ private:
     auto batt_msg = BatteryMsg();
     batt_msg.header.stamp = node->now();
     batt_msg.voltage = battery_voltage;
-    batt_msg.current = -(bs.current_battery / 100.0f);                 // 10 mA
+    batt_msg.current = (bs.current_battery == -1) ? NAN : -(bs.current_battery / 100.0f);
     batt_msg.charge = NAN;
     batt_msg.capacity = NAN;
     batt_msg.design_capacity = NAN;
-    batt_msg.percentage = bs.battery_remaining / 100.0f;
+    batt_msg.percentage = (bs.battery_remaining == -1) ? NAN : bs.battery_remaining / 100.0f;
     batt_msg.power_supply_status = BatteryMsg::POWER_SUPPLY_STATUS_DISCHARGING;
     batt_msg.power_supply_health = BatteryMsg::POWER_SUPPLY_HEALTH_UNKNOWN;
 
@@ -1262,22 +1286,36 @@ private:
       batt_msg.cell_voltage.push_back(cell_voltage);
       total_voltage += cell_voltage;
     }
-    batt_msg.voltage = total_voltage;
+    // Real cell total, else the SYS_STATUS voltage for battery 0, else unknown.
+    float pack_voltage;
+    if (!batt_msg.cell_voltage.empty()) {
+      pack_voltage = total_voltage;
+    } else if (bs.id == 0 && !std::isnan(battery_voltage)) {
+      pack_voltage = battery_voltage;
+    } else {
+      pack_voltage = NAN;
+    }
+    batt_msg.voltage = pack_voltage;
 
     batt_msg.location = utils::format("id%u", bs.id);
     batt_msg.serial_number = "";
-
-    batt_pub->publish(batt_msg);
-
 
     if (bs.id == 0) {
       has_battery_status0 = true;
     }
 
     if (!disable_diag && bs.id < MAX_NR_BATTERY_STATUS) {
-      batt_diag[bs.id].set(total_voltage, batt_msg.current, batt_msg.percentage);
+      batt_diag[bs.id].set(pack_voltage, batt_msg.current, batt_msg.percentage);
       batt_diag[bs.id].setcell_v(batt_msg.cell_voltage);
     }
+
+    // No real voltage: keep the diagnostic at "No data"; do not publish a
+    // BatteryState with a placeholder voltage.
+    if (std::isnan(pack_voltage)) {
+      return;
+    }
+
+    batt_pub->publish(batt_msg);
   }
 
   void handle_estimator_status(

@@ -344,6 +344,13 @@ if(BUILD_TESTING)
     ${mavros_msgs_TARGETS}
   )
 
+  ament_add_gtest(mavros-plugin-battery-unknown test/test_battery_unknown.cpp)
+  target_link_libraries(mavros-plugin-battery-unknown
+    mavros
+    ${mavros_msgs_TARGETS}
+    ${sensor_msgs_TARGETS}
+  )
+
   ament_add_gtest(mavros-plugin-attitude-covariance test/test_attitude_covariance.cpp)
   target_link_libraries(mavros-plugin-attitude-covariance
     mavros
