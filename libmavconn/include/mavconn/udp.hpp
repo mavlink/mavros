@@ -187,17 +187,17 @@ private:
     //! Targets before that one have got the datagram already, see enqueue().
     size_t first_target {0};
   };
-  std::deque<TxItem> tx_q;
-  //! Destinations of the datagram at the head of tx_q and the next one to use.
+  std::deque<TxItem> tx_q;      //!< messages waiting
+  //! Messages of the datagram being sent, taken from the head of tx_q.
+  std::vector<TxItem> tx_flight;
+  //! Destinations of the datagram being sent and the next one to use.
   using TargetList = utils::InlineVector<asio::ip::udp::endpoint, INLINE_TARGETS>;
   TargetList tx_targets;
   size_t tx_target_idx;
-  //! tx_targets and tx_bufs are those of the head of tx_q.
+  //! tx_flight, tx_targets and tx_bufs are set: a datagram is being sent.
   bool tx_head_ready;
   //! Targets of a datagram sent without the queue.
   TargetList tx_now_targets;
-  //! Messages from the head of tx_q that make the datagram being sent.
-  size_t tx_batch_count;
   std::vector<asio::const_buffer> tx_bufs;
   size_t tx_error_count;
   //! A UDP read returns one whole datagram and drops what does not fit.
@@ -209,7 +209,7 @@ private:
 
   //! Queue a buffer and start the send chain if it is idle.
   template<typename ... Args>
-  void enqueue(const char * who, PeerId peer, Args && ... args);
+  void enqueue(PeerId peer, Args && ... args);
 
   std::shared_ptr<Remote> find_remote_locked(const asio::ip::udp::endpoint & ep);
   std::shared_ptr<Remote> add_remote(

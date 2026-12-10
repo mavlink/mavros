@@ -18,6 +18,9 @@
 //
 //  I think on Debian that was fixed while ago. But i can't use it in ros buildfarm.
 // #include <gmock/gmock.h>
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <gtest/gtest.h>
 
 #include <array>
@@ -25,6 +28,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -1938,6 +1942,130 @@ TEST(SERIAL, open_error)
       42, 200, "/some/magic/not/exist/path",
       57600),
     DeviceError);
+}
+
+//! HEARTBEAT with a number in it, to tell the messages apart on the other side.
+static void send_numbered_heartbeat(MAVConnInterface * ip, uint32_t number)
+{
+  mavlink::common::msg::HEARTBEAT hb = {};
+  hb.custom_mode = number;
+  ip->send_message(hb);
+}
+
+//! Take the whole frames out of the stream, and the numbers out of the frames.
+static void take_heartbeat_numbers(std::vector<uint8_t> & stream, std::vector<uint32_t> & numbers)
+{
+  size_t pos = 0;
+  while (stream.size() - pos >= 12) {
+    ASSERT_EQ(stream[pos], 0xFD) << "the stream is whole frames";
+    const size_t len = stream[pos + 1];
+    if (stream.size() - pos < 12 + len) {
+      break;
+    }
+
+    // custom_mode comes first; zero bytes at the end of a payload are not sent
+    uint32_t number = 0;
+    for (size_t i = 0; i < 4 && i < len; i++) {
+      number |= static_cast<uint32_t>(stream[pos + 10 + i]) << (8 * i);
+    }
+    numbers.push_back(number);
+    pos += 12 + len;
+  }
+  stream.erase(stream.begin(), stream.begin() + pos);
+}
+
+//! What a link that dropped from a full queue has delivered: the newest
+//! messages, in order, and none more than once.
+static void expect_newest_delivered(
+  const std::vector<uint32_t> & numbers, uint32_t sent, size_t dropped)
+{
+  ASSERT_GT(dropped, 0u);
+  ASSERT_EQ(numbers.size(), sent - dropped);
+  EXPECT_EQ(numbers.back(), sent - 1) << "the newest message is not the one dropped";
+  for (size_t i = 1; i < numbers.size(); i++) {
+    ASSERT_LT(numbers[i - 1], numbers[i]) << "at " << i;
+  }
+}
+
+#if defined(__linux__)
+TEST(SERIAL, full_queue_drops_oldest)
+{
+  // a pty nobody reads from: the link stalls once the kernel has enough
+  const int master = ::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+  ASSERT_GE(master, 0);
+  ASSERT_EQ(::grantpt(master), 0);
+  ASSERT_EQ(::unlockpt(master), 0);
+
+  auto serial = std::make_shared<MAVConnSerial>(42, 200, ::ptsname(master), 57600);
+  serial->connect(MAVConnInterface::ReceivedCb());
+
+  uint32_t sent = 0;
+  for (; sent < 500000 && serial->get_iostat().tx_dropped_msgs < 100; sent++) {
+    ASSERT_NO_THROW(send_numbered_heartbeat(serial.get(), sent));
+  }
+  const size_t dropped = serial->get_iostat().tx_dropped_msgs;
+
+  // now read: what is left in the queue follows
+  std::vector<uint8_t> stream;
+  std::vector<uint32_t> numbers;
+  wait_until(
+    [&]() {
+      uint8_t buf[4096];
+      ssize_t n;
+      while ((n = ::read(master, buf, sizeof(buf))) > 0) {
+        stream.insert(stream.end(), buf, buf + n);
+      }
+      take_heartbeat_numbers(stream, numbers);
+      return numbers.size() >= sent - dropped;
+    }, std::chrono::seconds(10));
+
+  expect_newest_delivered(numbers, sent, dropped);
+  EXPECT_TRUE(serial->is_open());
+
+  serial->close();
+  ::close(master);
+}
+#endif
+
+TEST_F(TCP, client_full_queue_drops_oldest)
+{
+  asio::io_context io;
+  asio::ip::tcp::acceptor acceptor(
+    io, asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 57640));
+
+  auto client = std::make_shared<MAVConnTCPClient>(44, 200, "127.0.0.1", 57640);
+  client->connect(MAVConnInterface::ReceivedCb());
+
+  // a server that does not read, until the client has dropped something
+  asio::ip::tcp::socket peer(io);
+  acceptor.accept(peer);
+  ASSERT_TRUE(wait_until([&]() {return client->is_connected();}));
+
+  uint32_t sent = 0;
+  for (; sent < 3000000 && client->get_iostat().tx_dropped_msgs < 100; sent++) {
+    ASSERT_NO_THROW(send_numbered_heartbeat(client.get(), sent));
+  }
+  const size_t dropped = client->get_iostat().tx_dropped_msgs;
+
+  std::vector<uint8_t> stream;
+  std::vector<uint32_t> numbers;
+  peer.non_blocking(true);
+  wait_until(
+    [&]() {
+      uint8_t buf[65536];
+      asio::error_code ec;
+      size_t n;
+      while ((n = peer.read_some(asio::buffer(buf), ec)) > 0) {
+        stream.insert(stream.end(), buf, buf + n);
+      }
+      take_heartbeat_numbers(stream, numbers);
+      return numbers.size() >= sent - dropped;
+    }, std::chrono::seconds(20));
+
+  expect_newest_delivered(numbers, sent, dropped);
+  EXPECT_TRUE(client->is_connected()) << "a full queue does not take the link down";
+
+  client->close();
 }
 
 TEST(SIGNING, udp_signed_packet_is_accepted)

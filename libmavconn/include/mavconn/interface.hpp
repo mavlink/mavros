@@ -161,6 +161,7 @@ public:
     size_t rx_total_bytes;     //!< total bytes received
     float tx_speed;            //!< current transfer speed [B/s]
     float rx_speed;            //!< current receive speed [B/s]
+    size_t tx_dropped_msgs;    //!< messages dropped from a full Tx queue
   };
 
   /**
@@ -188,7 +189,7 @@ public:
    *
    * @note Does not do finalization!
    *
-   * @throws std::length_error  On exceeding Tx queue limit (MAX_TXQ_SIZE)
+   * A full Tx queue (MAX_TXQ_SIZE) drops the oldest message waiting, see IOStat.
    * @param[in] *message  not changed
    */
   virtual void send_message(const mavlink::mavlink_message_t * message) = 0;
@@ -199,7 +200,7 @@ public:
    * Does serialization inside.
    * System and Component ID = from this object.
    *
-   * @throws std::length_error  On exceeding Tx queue limit (MAX_TXQ_SIZE)
+   * A full Tx queue (MAX_TXQ_SIZE) drops the oldest message waiting, see IOStat.
    * @param[in] &message  not changed
    */
   virtual void send_message(const mavlink::Message & message)
@@ -214,7 +215,7 @@ public:
    * System ID = from this object.
    * Component ID passed by argument.
    *
-   * @throws std::length_error  On exceeding Tx queue limit (MAX_TXQ_SIZE)
+   * A full Tx queue (MAX_TXQ_SIZE) drops the oldest message waiting, see IOStat.
    * @param[in] &message  not changed
    * @param[in] src_compid  sets the component ID of the message source
    */
@@ -226,7 +227,7 @@ public:
    * PEER_ANY sends to every peer, the same as send_message(). A message for
    * a peer that does not exist (any more) is dropped.
    *
-   * @throws std::length_error  On exceeding Tx queue limit (MAX_TXQ_SIZE)
+   * A full Tx queue (MAX_TXQ_SIZE) drops the oldest message waiting, see IOStat.
    */
   virtual void send_message_to(PeerId peer, const mavlink::mavlink_message_t * message)
   {
@@ -252,7 +253,7 @@ public:
 
   /**
    * @brief Send raw bytes (for some quirks)
-   * @throws std::length_error  On exceeding Tx queue limit (MAX_TXQ_SIZE)
+   * A full Tx queue (MAX_TXQ_SIZE) drops the oldest message waiting, see IOStat.
    */
   virtual void send_bytes(const uint8_t * bytes, size_t length) = 0;
 
@@ -406,7 +407,7 @@ protected:
 
   //! Maximum mavlink packet size + some extra bytes for padding.
   static constexpr size_t MAX_PACKET_SIZE = MAVLINK_MAX_PACKET_LEN + 16;
-  //! Maximum count of transmission buffers.
+  //! Maximum count of messages waiting to be sent. The oldest is dropped for a new one.
   static constexpr size_t MAX_TXQ_SIZE = 1000;
 
   //! This map merge all dialect mavlink_msg_entry_t structs. Needed for packet parser.
@@ -472,6 +473,8 @@ protected:
 
   void iostat_tx_add(size_t bytes);
   void iostat_rx_add(size_t bytes);
+  //! Account a message dropped from a full Tx queue. Logs, but not each one.
+  void iostat_tx_dropped(const char * pfx);
 
   void log_recv(const char * pfx, mavlink::mavlink_message_t & msg, Framing framing);
   void log_send(const char * pfx, const mavlink::mavlink_message_t * msg);
@@ -494,6 +497,7 @@ private:
   bool signing_enabled;
 
   std::atomic<size_t> tx_total_bytes, rx_total_bytes;
+  std::atomic<size_t> tx_dropped_msgs;
   std::mutex iostat_mutex;
   size_t last_tx_total_bytes, last_rx_total_bytes;
   std::chrono::time_point<steady_clock> last_iostat;

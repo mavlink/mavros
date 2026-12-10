@@ -76,12 +76,15 @@ private:
   asio::serial_port serial_dev;
 
   std::atomic<bool> tx_in_progress;
-  std::deque<MsgBuffer> tx_q;
+  std::deque<MsgBuffer> tx_q;   //!< messages waiting
+  MsgBuffer tx_buf;             //!< the message being written
   std::array<uint8_t, MsgBuffer::MAX_SIZE> rx_buf;
   std::mutex mutex;
 
   void do_read();
   void do_write(bool check_tx_state);
+  //! Makes room for one more message in tx_q. Call with mutex held.
+  void drop_oldest_if_full();
 };
 
 }  // namespace mavconn
