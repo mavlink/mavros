@@ -864,6 +864,7 @@ void MAVConnEndpoint::diag_run(diagnostic_updater::DiagnosticStatusWrapper & sta
   stat.addf("Tx total bytes", "%u", iostat.tx_total_bytes);
   stat.addf("Rx speed", "%f", iostat.rx_speed);
   stat.addf("Tx speed", "%f", iostat.tx_speed);
+  stat.addf("Tx dropped messages", "%zu", iostat.tx_dropped_msgs);
 
   std::set<addr_t> remote_addrs_copy;
   {
