@@ -19,6 +19,7 @@ Skip cleanly when the library (or the shim) is unavailable.
 
 import asyncio
 import ctypes
+import importlib.metadata
 import importlib.util
 import os
 import shutil
@@ -31,9 +32,24 @@ import time
 
 import pytest
 
-_HAVE_WEBSOCKETS = importlib.util.find_spec("websockets") is not None
+
+def _usable_websockets():
+    """Tell whether the library is there and works with this Python."""
+    if importlib.util.find_spec("websockets") is None:
+        return False
+    try:
+        version = importlib.metadata.version("websockets")
+        major = int(version.split(".")[0])
+    except Exception:
+        return False
+    # 9.x (Ubuntu 22.04) passes loop= to asyncio primitives, which Python 3.10
+    # removed: every connection attempt raises inside the library.
+    return major >= 10
+
+
+_HAVE_WEBSOCKETS = _usable_websockets()
 pytestmark = pytest.mark.skipif(
-    not _HAVE_WEBSOCKETS, reason="python websockets library is not installed"
+    not _HAVE_WEBSOCKETS, reason="no usable python websockets library (need 10 or newer)"
 )
 
 if _HAVE_WEBSOCKETS:
@@ -264,6 +280,16 @@ class WsServer:
         return fut.result(TIMEOUT)
 
     def close(self):
+        # Say goodbye to the client first. Shutting down a server that still
+        # has connections hangs with websockets 10 on Python 3.12.
+        async def bye():
+            if self._ws is not None:
+                await self._ws.close()
+
+        try:
+            asyncio.run_coroutine_threadsafe(bye(), self._loop).result(TIMEOUT)
+        except Exception:
+            pass
         self._loop.call_soon_threadsafe(self._stop.set)
         self._thread.join(TIMEOUT)
 
