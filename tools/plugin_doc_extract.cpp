@@ -163,7 +163,8 @@ std::string read_file(const fs::path & path)
 // MAVLink msgid index (read from generated mavlink headers)
 // --------------------------------------------------------------------------
 
-static const std::regex kHeaderMsgIdRe(R"(MSG_ID\s*=\s*([0-9]+))");
+// `MSG_ID = 141` before mavlink 2026.12.12, `MSG_ID{141}` since
+static const std::regex kHeaderMsgIdRe(R"(MSG_ID\s*(?:=|\{)\s*([0-9]+))");
 
 std::vector<fs::path> candidate_mavlink_roots(const fs::path & repo_root)
 {

@@ -8,6 +8,7 @@ set -euo pipefail
 # Optional env overrides:
 #   WS_ROOT=/ws MAVROS_REPO=/ws/src/mavros CPP_BIN=/ws/src/mavros/tools/build/plugin_doc_extract
 #   TEMPLATE=/ws/src/mavros/tools/templates/plugin.md.j2
+#   MAVLINK_INCLUDE_DIR=/ws/install/mavlink/include/mavlink/v2.0
 #
 # Requires clang-tooling (clang + libclang-dev) installed; the extractor parses
 # each plugin with the clang AST using the compile_commands.json produced by the
@@ -56,6 +57,20 @@ EXTRAS_MD_DIR="${MAVROS_REPO}/docs/plugins/extras"
 PX4_EVENTS_MD_DIR="${MAVROS_REPO}/docs/plugins/px4_events"
 PLUGINS_INDEX="${MAVROS_REPO}/docs/plugins/index.md"
 QOS_APPENDIX="${MAVROS_REPO}/docs/plugins/qos.md"
+
+# The extractor reads the MAVLink message ids from the generated headers.
+detect_mavlink_include_dir() {
+  local d
+  for d in "${MAVLINK_INCLUDE_DIR:-}" \
+    "${WS_ROOT}/install/mavlink/include/mavlink/v2.0" \
+    /opt/ros/*/include/mavlink/v2.0; do
+    if [[ -n "${d}" && -d "${d}/common" ]]; then
+      echo "${d}"
+      return
+    fi
+  done
+  echo ""
+}
 
 # Locate the LLVM root (for clang-tooling CMake config).
 detect_llvm_root() {
@@ -152,6 +167,14 @@ run_extract() {
 run_index() {
   ensure_cpp_bin
   ensure_compile_commands
+  MAVLINK_INCLUDE_DIR="$(detect_mavlink_include_dir)"
+  if [[ -z "${MAVLINK_INCLUDE_DIR}" ]]; then
+    echo "ERROR: generated MAVLink headers not found, the indexes would lose all msg_id values." >&2
+    echo "       Set MAVLINK_INCLUDE_DIR to the directory holding common/, e.g." >&2
+    echo "       <install>/mavlink/include/mavlink/v2.0" >&2
+    exit 1
+  fi
+  export MAVLINK_INCLUDE_DIR
   local cc_dir
   cc_dir="$(dirname "${COMPILE_COMMANDS}")"
   uv run mr-plugin-doc-gen \
