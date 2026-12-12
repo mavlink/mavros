@@ -58,7 +58,10 @@ class MavProxyParam(ParamFile):
 
     def _parse_param_file(self, file_: typing.TextIO):
         def to_numeric(x):
-            return float(x) if "." in x else int(x)
+            try:
+                return int(x)
+            except ValueError:
+                return float(x)
 
         for data in csv.reader(file_, self.CSVDialect):
             if data[0].startswith("#"):
@@ -110,7 +113,10 @@ class QGroundControlParam(ParamFile):
 
     def _parse_param_file(self, file_: typing.TextIO):
         def to_numeric(x):
-            return float(x) if "." in x else int(x)
+            try:
+                return int(x)
+            except ValueError:
+                return float(x)
 
         for data in csv.reader(file_, self.CSVDialect):
             if data[0].startswith("#"):
