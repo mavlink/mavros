@@ -5,7 +5,7 @@ ROS2 installation is out of scope for this guide,
 you should follow the [official installation instructions][kinst].
 
 !!! note
-    This guide is tested on the ROS2 **Kilted** release.
+    This guide is tested on the ROS2 **Lyrical** release.
     But it is likely that your release will have quite similar set of commands.
 
 

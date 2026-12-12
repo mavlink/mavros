@@ -175,7 +175,6 @@ std::vector<fs::path> candidate_mavlink_roots(const fs::path & repo_root)
   roots.emplace_back(repo_root / "build/mavlink/include/v2.0");
   roots.emplace_back("/ws/build/mavlink/include/v2.0");
   roots.emplace_back("/ws/install/mavlink/include/mavlink/v2.0");
-  roots.emplace_back("/opt/ros/kilted/include/mavlink/v2.0");
   return roots;
 }
 

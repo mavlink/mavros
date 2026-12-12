@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ros_distro: [kilted]
+        ros_distro: [jazzy]
         component:
           - name: libmavconn
             packages: libmavconn
