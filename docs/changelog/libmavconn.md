@@ -1,5 +1,169 @@
 # Changelog for package libmavconn
 
+## 2.18.0 (2026-12-12)
+
+- Merge pull request
+  [\#2420](https://github.com/mavlink/mavros/issues/2420) from
+  mavlink/mavconn-txq-drop-oldest libmavconn: drop the oldest message
+  when the send queue is full
+
+- libmavconn: drop the oldest message when the send queue is full A full
+  send queue used to throw std::length_error, so the message just sent
+  was the one lost and up to MAX_TXQ_SIZE stale ones were kept. On a
+  link that does not keep up (a slow or stalled serial port, a TCP
+  server that does not read) the other side got old setpoints and lost
+  new ones. Now the oldest message waiting makes room for the new one,
+  and nothing is thrown. The message being written is moved out of the
+  queue first (for UDP: the messages of the datagram being sent), so
+  that the queue holds only what waits and its head can go at any time.
+  Drops are counted in IOStat::tx_dropped_msgs and logged once per
+  MAX_TXQ_SIZE of them, not for each message. A client of the TCP server
+  that does not read is still disconnected. Co-Authored-By: Claude Fable
+  5.2 \<noreply@anthropic.com\>
+
+- Merge pull request
+  [\#2416](https://github.com/mavlink/mavros/issues/2416) from
+  mavlink/docs-consistency docs: stale links and connection URL examples
+
+- docs: fix stale links, libmavconn README after the peers change
+
+  \- Links to files on GitHub pointed at the master (ROS 1) branch; one
+  of them, test_compose.launch.py, does not exist there.
+
+  \- Dead or moved sites: ardupilot.com, dev.ardupilot.com, pixhawk.org
+  SITL page, Eigen, cog.
+
+  - Package website links: ROS wiki to the current documentation.
+
+  \- libmavconn README: the shared io example used asio::io_service,
+  which the API no longer takes; wss-l lists verify=; pointer to the
+  options.
+
+  \- Installation: the same distro in the example as in the links.
+  Co-Authored-By: Claude Fable 5.2 \<noreply@anthropic.com\>
+
+- Merge pull request
+  [\#2413](https://github.com/mavlink/mavros/issues/2413) from
+  mavlink/mavconn-peers libmavconn, router: peers, TCP reconnect,
+  WebSocket and TLS links
+
+- libmavconn: send without the queue when nothing is waiting Sending a
+  message used to mean a queue node, a handler posted to the io thread,
+  an asynchronous send and its completion handler, with the link mutex
+  taken three times. On the router io thread that was about 0.8 us of
+  user time per message and target, more than parsing and routing
+  together. UDP, TCP and plain WebSocket links now write to the socket
+  right in the caller's thread, with one system call, when nothing is
+  queued. The queue is left for a full socket buffer, UDP batching and
+  TLS. UDP receive waits for the socket to become readable and then
+  takes up to 32 datagrams, instead of a trip through the reactor for
+  each. New mavros-router-forward-benchmark: UDP in, route, UDP out,
+  with the CPU time of the io thread per message. before after io thread
+  user time, 1 GCS 2.1 us 1.0 us io thread user time, 4 GCS 4.4 us 1.3
+  us forwarded messages/s, 1 GCS 330k 560k UDP link, messages/s 600k
+  1.74M TCP link, messages/s 978k 1.47M Co-Authored-By: Claude Fable 5.2
+  \<noreply@anthropic.com\>
+
+- libmavconn: WebSocket interop tests on older websockets libraries
+  Skipped with websockets 9 (Ubuntu 22.04), which does not work with
+  Python 3.10 itself. The test server closes its client before it shuts
+  down: websockets 10 on Python 3.12 hangs otherwise. Co-Authored-By:
+  Claude Fable 5.2 \<noreply@anthropic.com\>
+
+- libmavconn: IPv6, TCP keepalive, bounded queues for peers that do not
+  read From the review of the branch:
+
+  \- IPv6: \[addr\]:port in URLs, UDP and TCP sockets of the family of
+  the bind address, TCP client connects to whatever the name resolves
+  to. The query may follow the port without a path.
+
+  \- A client of a TCP/WebSocket server that does not read is
+  disconnected when its queue is full. It used to throw out of the loop
+  over the clients, so the ones after it missed the message.
+
+  \- At most 16 control frames wait to be sent; a flood of pings from a
+  peer that does not read the pongs ends the connection.
+
+  \- TCP sockets get no-delay and keepalive (dead peer noticed in ~30
+  s), the listener allows TCP Fast Open. The reconnect delay starts over
+  only after a connection that lasted 10 s.
+
+  - UDP does not learn its own address as a peer.
+
+  \- TLS: server_name= for the name to verify, certificate subject, key
+  type and SHA-256 fingerprint are logged for our and the peer's
+  certificate, a key with a pass phrase fails instead of prompting.
+  Co-Authored-By: Claude Fable 5.2 \<noreply@anthropic.com\>
+
+- libmavconn: client certificates are required only with verify=peer ca=
+  on a wss-l server used to turn on mutual TLS by itself. Whether
+  clients have to authenticate is a choice of its own now: verify=peer
+  on the server asks for a certificate signed by ca=, and without it
+  nobody is asked. Co-Authored-By: Claude Fable 5.2
+  \<noreply@anthropic.com\>
+
+- libmavconn: optional batching of messages in UDP datagrams With
+  ?batch=on a UDP link sends the messages that are waiting in its queue
+  for the same peer in one datagram, up to 1232 bytes (the IPv6 minimum
+  MTU less headers). Nothing is delayed to fill a datagram. Off by
+  default: the receiver has to parse a datagram as a stream. Also a test
+  for mutual TLS (ca= on a wss-l server). Co-Authored-By: Claude Fable
+  5.2 \<noreply@anthropic.com\>
+
+- libmavconn: WebSocket interop tests against the Python websockets
+  library Our RFC 6455 implementation is checked against an independent
+  one, in both directions and over TLS: handshake and subprotocol
+  selection, masking, messages batched in one frame or cut over several,
+  fragmented messages, ping/pong, the close handshake, declined
+  compression, text frames, several clients, reconnect. The ctypes shim
+  can open any link from a URL for that. Co-Authored-By: Claude Fable
+  5.2 \<noreply@anthropic.com\>
+
+- libmavconn: peer limits from the URL, inline vector moved from mavros
+  The limits on learned UDP remotes (16) and TCP server clients (64)
+  were compile-time constants. They are defaults now, and ?max_peers=N
+  in the URL changes them. InlineVector moves from mavros to libmavconn,
+  which uses it for the destinations of a message, so that sending to a
+  few peers does not allocate. mavros/inline_vector.hpp keeps the old
+  name working. Co-Authored-By: Claude Fable 5.2
+  \<noreply@anthropic.com\>
+
+- docs: peers, WebSocket and TLS connection URLs, client reconnect
+  Co-Authored-By: Claude Fable 5.2 \<noreply@anthropic.com\>
+
+- libmavconn: peers, TCP reconnect, WebSocket and TLS links A link now
+  has peers: the remote parties it talks to. Messages are received with
+  the peer they came from, can be sent to one peer, and the link reports
+  peers as they come and go. UDP:
+
+  \- Every remote address is a peer with its own parser state. The
+  remote from the URL is a fixed peer.
+
+  \- A sender becomes a peer only after a datagram with a valid (and,
+  with signing, correctly signed) frame, and is added next to the known
+  ones. Before, any datagram replaced the send destination of the link.
+
+  - Learned peers are capped at 16 and can be dropped by the user.
+  - A send error for one datagram no longer closes the link.
+
+  \- The receive buffer holds a whole datagram. TCP:
+
+  \- The client connects in background and reconnects with a growing
+  delay, instead of failing in the constructor and staying dead after a
+  drop.
+
+  - Every client accepted by the server is a peer.
+
+  \- An accept error no longer shuts the server down, and closing it
+  cannot throw from the acceptor any more. WebSocket (<ws://>, ws-l://)
+  and TLS (<wss://>, wss-l://) run on top of the TCP links: MAVLink
+  bytes in binary frames, RFC 6455 without extensions. TLS needs OpenSSL
+  at build time; certificate and key files are given in the URL query
+  (cert=, key=, ca=, verify=). Co-Authored-By: Claude Fable 5.2
+  \<noreply@anthropic.com\>
+
+- Contributors: Vladimir Ermakov
+
 ## 2.17.0 (2026-11-11)
 
 - Merge pull request

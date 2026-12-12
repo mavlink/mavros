@@ -2,8 +2,8 @@
 Changelog for package test_mavros
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+2.18.0 (2026-12-12)
+-------------------
 * Merge pull request `#2417 <https://github.com/mavlink/mavros/issues/2417>`_ from mavlink/test-mavros-sitl
   test_mavros: tests against a pinned ArduPilot SITL
 * test_mavros: shorter semgrep note

@@ -13,7 +13,15 @@ import subprocess
 import sys
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
-PKGS = ["mavros", "mavros_extras", "libmavconn", "mavros_msgs", "test_mavros", "mavros_examples"]
+PKGS = [
+    "mavros",
+    "mavros_extras",
+    "mavros_px4_events",
+    "libmavconn",
+    "mavros_msgs",
+    "test_mavros",
+    "mavros_examples",
+]
 OUT_DIR = REPO / "docs" / "changelog"
 
 

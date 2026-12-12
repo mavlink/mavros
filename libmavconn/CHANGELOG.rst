@@ -2,8 +2,8 @@
 Changelog for package libmavconn
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+2.18.0 (2026-12-12)
+-------------------
 * Merge pull request `#2420 <https://github.com/mavlink/mavros/issues/2420>`_ from mavlink/mavconn-txq-drop-oldest
   libmavconn: drop the oldest message when the send queue is full
 * libmavconn: drop the oldest message when the send queue is full

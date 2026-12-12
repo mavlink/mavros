@@ -2,8 +2,8 @@
 Changelog for package mavros_px4_events
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+2.18.0 (2026-12-12)
+-------------------
 * Merge pull request `#2396 <https://github.com/mavlink/mavros/issues/2396>`_ from mavlink/fix/px4-events-test-geoid-skip
   px4_events: test: skip plugin tests without geoid dataset
 * px4_events: test: skip plugin tests without geoid dataset

@@ -1,5 +1,260 @@
 # Changelog for package mavros_extras
 
+## 2.18.0 (2026-12-12)
+
+- Merge pull request
+  [\#2423](https://github.com/mavlink/mavros/issues/2423) from
+  mavlink/esc-info-temperature extras: esc_status: publish ESC_INFO
+  temperature in degC
+
+- extras: esc_status: publish ESC_INFO temperature in degC
+  ESC_INFO.temperature is in cdegC, but the plugin multiplied it by 100,
+  so 25 degC was published as 250000 and the INT16_MAX "not supplied"
+  marker as 3276700. ESCInfoItem.temperature is now float32 in degC,
+  like ESCTelemetryItem, and NaN when the ESC does not supply it. Fixes
+  [\#2421](https://github.com/mavlink/mavros/issues/2421)
+  Co-Authored-By: Claude Fable 5.2 \<noreply@anthropic.com\>
+
+- Merge pull request
+  [\#2416](https://github.com/mavlink/mavros/issues/2416) from
+  mavlink/docs-consistency docs: stale links and connection URL examples
+
+- docs: fix stale links, libmavconn README after the peers change
+
+  \- Links to files on GitHub pointed at the master (ROS 1) branch; one
+  of them, test_compose.launch.py, does not exist there.
+
+  \- Dead or moved sites: ardupilot.com, dev.ardupilot.com, pixhawk.org
+  SITL page, Eigen, cog.
+
+  - Package website links: ROS wiki to the current documentation.
+
+  \- libmavconn README: the shared io example used asio::io_service,
+  which the API no longer takes; wss-l lists verify=; pointer to the
+  options.
+
+  \- Installation: the same distro in the example as in the links.
+  Co-Authored-By: Claude Fable 5.2 \<noreply@anthropic.com\>
+
+- Merge pull request
+  [\#2413](https://github.com/mavlink/mavros/issues/2413) from
+  mavlink/mavconn-peers libmavconn, router: peers, TCP reconnect,
+  WebSocket and TLS links
+
+- extras: fix guided_target test on humble The test made a latched
+  publisher on a node with intra-process communication, which rclcpp on
+  humble refuses. The ros2 branch fails its humble job on that since the
+  test was added. Co-Authored-By: Claude Fable 5.2
+  \<noreply@anthropic.com\>
+
+- Merge pull request
+  [\#2411](https://github.com/mavlink/mavros/issues/2411) from
+  mavlink/guided-target-origin guided_target: fix map origin handling
+
+- guided_target: fix map origin handling gp_origin_cb() stored the
+  latitude/longitude/altitude of global_position/gp_origin as if they
+  were ECEF meters and ran Geocentric::Reverse() on them. The ENU
+  reference therefore ended up near the Earth's centre and the ECEF
+  origin was about (47, 8, 500) m, so every POSITION_TARGET_GLOBAL_INT
+  was published on /move_base_simple/goal millions of meters away. The
+  "no origin" check only warned and fell through, publishing a goal
+  computed from a zero origin. Keep the origin as LLA, derive ECEF with
+  Geocentric::Forward(), return when no origin is known, and reject
+  origins and targets outside +-90/+-180 degrees. The origin and
+  frame_id are written on the plugin node thread and read by the MAVLink
+  handler, so guard them with a mutex. The last published target was an
+  uninitialised vector; make it optional. Co-Authored-By: Claude Fable
+  5.2 \<noreply@anthropic.com\>
+
+- Merge pull request
+  [\#2406](https://github.com/mavlink/mavros/issues/2406) from
+  xia-chao/gps-rtk-timestamp extras: fix gps_rtk baseline stamp units
+
+- extras: fix gps_rtk baseline stamp units time_last_baseline_ms is
+  already in milliseconds, so pass it to the millisecond overload
+  instead of scaling it to microseconds.
+
+- Merge pull request
+  [\#2402](https://github.com/mavlink/mavros/issues/2402) from
+  xia-chao/lt-position-valid extras: honor LANDING_TARGET position_valid
+
+- extras: honor LANDING_TARGET position_valid Do not publish ~/pose_in
+  or its transform when position_valid is zero, because MAVLink defines
+  the position fields as invalid then.
+
+- Merge pull request
+  [\#2399](https://github.com/mavlink/mavros/issues/2399) from
+  xia-chao/sim-state-empty-fix extras: handle empty sim_state position
+  and int precision
+
+- extras: guard non-finite altitude in sim_state Keep the covariance
+  unknown when altitude is not finite, and cover the remaining position
+  branches. Co-authored-by: Vladimir Ermakov \<vooon341@gmail.com\>
+
+- extras: use per-field sim_state coordinates Follow MAVLink's per-field
+  0 fallback, skip non-finite values, and report unknown covariance when
+  the position is missing. Co-authored-by: Vladimir Ermakov
+  \<vooon341@gmail.com\>
+
+- extras: handle empty sim_state position and int precision Use the int
+  pair when either int field is set, and report STATUS_NO_FIX when all
+  position fields are zero.
+
+- Merge pull request
+  [\#2398](https://github.com/mavlink/mavros/issues/2398) from
+  xia-chao/sim-state-global-fix extras: report a valid fix in sim_state
+
+- extras: report a valid fix in sim_state SIM_STATE carries ground
+  truth, so report a valid fix. Use the int lat/lon fields only when
+  both are present, keeping one precision.
+
+- Merge pull request
+  [\#2397](https://github.com/mavlink/mavros/issues/2397) from
+  xia-chao/sim-state-frames extras: use the configured frames in
+  sim_state
+
+- extras: rotate sim_state acceleration to base_link The SIM_STATE
+  acceleration is body-frame, so convert it from the aircraft frame
+  instead of treating it as local NED. Co-authored-by: Vladimir Ermakov
+  \<vooon341@gmail.com\>
+
+- extras: use the configured frames in sim_state Publish the simulation
+  topics in the UAS base_link and map frames instead of fixed names.
+
+- Merge pull request
+  [\#2394](https://github.com/mavlink/mavros/issues/2394) from
+  xia-chao/position-header-frames fill header frames on lt_marker and
+  home position
+
+- landing_target: keep frame_id for the pose Restore the parameter
+  frame, keep the marker header and the TF frame, and retry the TF
+  check. Co-authored-by: Vladimir Ermakov \<vooon341@gmail.com\>
+
+- landing_target: use the target frame for pose, marker and TF Also
+  document the home position map frame and use the standard test licence
+  header. Co-authored-by: Vladimir Ermakov \<vooon341@gmail.com\>
+
+- fill header frames on lt_marker and home position Copy the pose header
+  to lt_marker and set the map frame on home position so both carry a
+  reference frame.
+
+- Merge pull request
+  [\#2393](https://github.com/mavlink/mavros/issues/2393) from
+  xia-chao/wind-estimation-header-frame fix published frame ids
+
+- mavros: fix published frame ids Use the configured map frame for
+  wind_estimation and a valid slash-free frame name for rangefinder.
+
+- Merge pull request
+  [\#2390](https://github.com/mavlink/mavros/issues/2390) from
+  vishwagw/extras-tests-landing-vision-speed extras: test: add
+  landing_target and vision_speed plugin tests
+
+- Ensure parameter setting is successful in tests
+
+- Update CMakeLists.txt
+
+- updating cmakelists
+
+- Add unit tests for vision_speed plugin This file contains tests for
+  the vision_speed plugin, verifying that velocity data is correctly
+  sent in NED format from various input sources, including
+  TwistWithCovarianceStamped, TwistStamped, and Vector3Stamped messages.
+
+- Add tests for landing_target plugin functionality This file contains
+  tests for the landing_target plugin, verifying the publishing and
+  conversion of LANDING_TARGET messages in different coordinate frames.
+
+- Merge pull request
+  [\#2388](https://github.com/mavlink/mavros/issues/2388) from
+  xia-chao/wheel-odometry-twist-frame wheel_odometry: twist in child
+  frame
+
+- wheel_odometry: publish twist in child frame
+  <span class="title-ref">~/velocity</span> uses the local (child)
+  frame, so label it with <span class="title-ref">child_frame_id</span>
+  and add a regression test.
+
+- Merge pull request
+  [\#2384](https://github.com/mavlink/mavros/issues/2384) from
+  vishwagw/wheel-odometry-geometry-check wheel_odometry: port wheel
+  geometry validation, fix child_frame_id param
+
+- wheel_odometry: fix time comparison in RPM mode RPM is stamped with
+  node time, and comparing it with rclcpp::Time(0) throws on the second
+  message: can't compare times with different time sources. Compare
+  nanoseconds instead. Co-Authored-By: Claude Fable 5.2
+  \<noreply@anthropic.com\>
+
+- extras: test: link nav_msgs in plugin tests Plugin tests include the
+  plugin source, so wheel_odometry needs the nav_msgs include path in
+  the test target too. Co-Authored-By: Claude Fable 5.2
+  \<noreply@anthropic.com\>
+
+- extras: test: add wheel_odometry plugin tests Cover the wheel geometry
+  validation: zero and NaN separation, radius only checked with use_rpm
+  (zero and NaN), count above the configured wheels, enabling at runtime
+  without integrating the distance driven while invalid, the twist
+  covariance following the geometry, and the frame_id / child_frame_id
+  parameters. Co-Authored-By: Claude Opus 5.5 \<noreply@anthropic.com\>
+  Claude-Session:
+  <https://claude.ai/code/session_01G8PHhQPvgtJzWE1sUvEpiE>
+
+- wheel_odometry: port wheel geometry validation Port the ROS 1 wheel
+  geometry checks that were left under \#if 0, in
+  check_wheel_geometry(), run once all wheelX.\* parameters are declared
+  and again on every count, use_rpm and wheelX.\* change:
+
+  - every used wheel has parameters;
+
+  \- the first two wheels have finite offsets and a y separation \>=
+  1e-5 m (NaN fails every comparison, so it is checked explicitly);
+
+  \- with use_rpm, every used wheel has a finite radius \> 1e-5 m
+  (radiuses are not used with WHEEL_DISTANCE). Odometry is only computed
+  while the geometry is valid, which also guarantees the wheel arrays
+  cover count, so raising count at runtime no longer reads past them;
+  count is no longer clamped to the measured wheels in place, the number
+  of wheels used is min(count, measured) on every update. Measurements
+  are still stored while invalid, so a later fix does not integrate one
+  jump. The twist covariance, computed once from the geometry and
+  vel_error, is recomputed after any change of either. Parameter
+  callbacks run concurrently with the MAVLink handlers, so a mutex now
+  protects the shared state. Drop the unreachable OM::NONE branch and
+  reword the startup warning, as odometry can now be enabled at runtime.
+  Co-Authored-By: Claude Opus 5.5 \<noreply@anthropic.com\>
+  Claude-Session:
+  <https://claude.ai/code/session_01G8PHhQPvgtJzWE1sUvEpiE>
+
+- wheel_odometry: fix child_frame_id parameter callback The
+  child_frame_id callback assigned frame_id. As it runs after the
+  frame_id callback, odometry was published with frame_id = base_link
+  and an empty child_frame_id, whatever the configuration said.
+  Co-Authored-By: Claude Opus 5.5 \<noreply@anthropic.com\>
+  Claude-Session:
+  <https://claude.ai/code/session_01G8PHhQPvgtJzWE1sUvEpiE>
+
+- Merge pull request
+  [\#2378](https://github.com/mavlink/mavros/issues/2378) from
+  vishwagw/local-position-att-cov local_position: fill orientation and
+  angular velocity covariance
+
+- test: drop extras helpers now in test_plugin_helpers
+
+- Merge pull request
+  [\#2376](https://github.com/mavlink/mavros/issues/2376) from
+  vishwagw/extras-plugin-tests extras: test: add optical_flow and
+  vision_pose plugin tests
+
+- Add plugin test functionality to CMakeLists.txt Added functionality to
+  include plugin tests using TestUAS fixture from mavros/test.
+  Implemented conditional checks for the existence of test helpers and
+  defined a function to add plugin tests.
+
+- adding optical_flow and vision_pose plugin tests
+
+- Contributors: Vishwa GW, Vladimir Ermakov, Xia Chao, vishwagw
+
 ## 2.17.0 (2026-11-11)
 
 - Merge pull request

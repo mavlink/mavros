@@ -1,5 +1,58 @@
 # Changelog for package test_mavros
 
+## 2.18.0 (2026-12-12)
+
+- Merge pull request
+  [\#2417](https://github.com/mavlink/mavros/issues/2417) from
+  mavlink/test-mavros-sitl test_mavros: tests against a pinned ArduPilot
+  SITL
+
+- test_mavros: shorter semgrep note Co-Authored-By: Claude Fable 5.2
+  \<noreply@anthropic.com\>
+
+- test_mavros: https only for SITL downloads, semgrep note
+  Co-Authored-By: Claude Fable 5.2 \<noreply@anthropic.com\>
+
+- test_mavros: tests against a pinned ArduPilot SITL in place of the ROS
+  1 code The package was ROS 1 code that had not been built since the
+  port. It is now a small ament package that runs MAVROS against a real
+  autopilot:
+
+  \- apm_sitl fetches the ArduCopter SITL build that ArduPilot publishes
+  for a stable release, and its default parameters. Both are pinned by
+  URL and SHA-256; a file with another digest is not kept and not run,
+  and the cached copy is checked on every use.
+
+  \- test_apm_copter starts the simulator and mavros_node, then checks
+  the connection, telemetry streams, a parameter pull, a mission round
+  trip, and a flight: arm in GUIDED, take off, land. The test downloads
+  the binary, so it is skipped unless MAVROS_TEST_SITL=1. A separate
+  SITL workflow sets that; it is not part of the merge gate.
+  Co-Authored-By: Claude Fable 5.2 \<noreply@anthropic.com\>
+
+- Merge pull request
+  [\#2416](https://github.com/mavlink/mavros/issues/2416) from
+  mavlink/docs-consistency docs: stale links and connection URL examples
+
+- docs: fix stale links, libmavconn README after the peers change
+
+  \- Links to files on GitHub pointed at the master (ROS 1) branch; one
+  of them, test_compose.launch.py, does not exist there.
+
+  \- Dead or moved sites: ardupilot.com, dev.ardupilot.com, pixhawk.org
+  SITL page, Eigen, cog.
+
+  - Package website links: ROS wiki to the current documentation.
+
+  \- libmavconn README: the shared io example used asio::io_service,
+  which the API no longer takes; wss-l lists verify=; pointer to the
+  options.
+
+  \- Installation: the same distro in the example as in the links.
+  Co-Authored-By: Claude Fable 5.2 \<noreply@anthropic.com\>
+
+- Contributors: Vladimir Ermakov
+
 ## 1.20.1 (2025-05-05)
 
 ## 1.20.0 (2024-10-10)

@@ -2,8 +2,8 @@
 Changelog for package mavros_examples
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+2.18.0 (2026-12-12)
+-------------------
 * Merge pull request `#2416 <https://github.com/mavlink/mavros/issues/2416>`_ from mavlink/docs-consistency
   docs: stale links and connection URL examples
 * docs: fix stale links, libmavconn README after the peers change

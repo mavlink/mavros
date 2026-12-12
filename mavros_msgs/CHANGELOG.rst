@@ -2,8 +2,8 @@
 Changelog for package mavros_msgs
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+2.18.0 (2026-12-12)
+-------------------
 * Merge pull request `#2423 <https://github.com/mavlink/mavros/issues/2423>`_ from mavlink/esc-info-temperature
   extras: esc_status: publish ESC_INFO temperature in degC
 * extras: esc_status: publish ESC_INFO temperature in degC
