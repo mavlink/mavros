@@ -290,10 +290,16 @@ public:
   bool wait_for(const size_t count, const std::chrono::milliseconds timeout = 5s) const
   {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (snapshot().size() < count && std::chrono::steady_clock::now() < deadline) {
+    while (size() < count && std::chrono::steady_clock::now() < deadline) {
       std::this_thread::sleep_for(5ms);
     }
-    return snapshot().size() >= count;
+    return size() >= count;
+  }
+
+  size_t size() const
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return msgs_.size();
   }
 
 private:
