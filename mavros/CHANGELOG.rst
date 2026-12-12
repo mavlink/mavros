@@ -2,6 +2,500 @@
 Changelog for package mavros
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+* Merge pull request `#2423 <https://github.com/mavlink/mavros/issues/2423>`_ from mavlink/esc-info-temperature
+  extras: esc_status: publish ESC_INFO temperature in degC
+* mavros: test: do not copy the capture to read its size
+  TopicCapture::wait_for() copied every captured message on each poll just
+  to count them. With mavros_msgs/ESCInfo that copy also made GCC 15 report
+  -Wfree-nonheap-object.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* Merge pull request `#2422 <https://github.com/mavlink/mavros/issues/2422>`_ from xia-chao/fix/param-scientific-notation
+  mavros: accept scientific notation in parameter files
+* mavros: parse scientific notation in parameter files
+  QGroundControl writes small floats in scientific notation, e.g.
+  1e-06. Parse integers first, fall back to float for other values.
+* Merge pull request `#2420 <https://github.com/mavlink/mavros/issues/2420>`_ from mavlink/mavconn-txq-drop-oldest
+  libmavconn: drop the oldest message when the send queue is full
+* router: show messages dropped from a full send queue in diagnostics
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* Merge pull request `#2418 <https://github.com/mavlink/mavros/issues/2418>`_ from mavlink/cog-check
+  msgs, sys_status: sync with pymavlink 2.4.50, extended sensor status, cog check in CI
+* sys_status: report extended sensor status
+  When the FCU sets MAV_SYS_STATUS_EXTENSION_USED, read the extended
+  bit-fields: publish them in SysStatus, list the enabled extended sensors
+  (recovery system, leak detection) in the System diagnostic, and count an
+  unhealthy one as a sensor failure. Without the flag the extended fields
+  are ignored in diagnostics.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* sys_status: do not report EXTENSION_USED as a sensor
+  MAV_SYS_STATUS_EXTENSION_USED only says that the extended sensor status
+  bit-field is in use; it is not a sensor with a health state. Skip it in
+  the generated list instead of shortening its description.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* sys_status: keep the generated EXTENSION_USED flag line within 100 columns
+  The new MAV_SYS_STATUS_EXTENSION_USED description is 117 characters and
+  failed cpplint line_length. Drop a long trailing parenthesised remark
+  from generated sensor names.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* mavros: shorten MAV_TYPE descriptions at the first phrase end
+  The old rule cut at the first '-' anywhere in the description, then ',',
+  '/' and '.', so "Two-rotor VTOL ..." became "Two", "A generic four-legged
+  ground vehicle" became "A generic four", and URLs were cut at "https:".
+  Cut at the end of the first sentence or before a trailing remark instead;
+  a dash or dot inside a word no longer ends the phrase.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* msgs, mavros: regenerate cog output with pymavlink 2.4.50
+  The generated regions were last produced with pymavlink 2.4.49, while
+  tools/uv.lock pins 2.4.50. Additive sync with the MAVLink definitions:
+  new MAV_CMD constants in CommandCode.msg, new Tunnel payload types,
+  new MAV_TYPE and MAV_COMPONENT names, the EXTENSION_USED sensor flag,
+  and updated descriptions.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* Merge pull request `#2415 <https://github.com/mavlink/mavros/issues/2415>`_ from xia-chao/setpoint-attitude-body-rate
+  setpoint_attitude: fix body rate transform
+* Merge pull request `#2416 <https://github.com/mavlink/mavros/issues/2416>`_ from mavlink/docs-consistency
+  docs: stale links and connection URL examples
+* mavros: fix setpoint_attitude body rate frame
+  Convert the ~/cmd_vel angular velocity from base_link to the aircraft
+  frame so roll and pitch rates are not swapped.
+* docs: fix stale links, libmavconn README after the peers change
+  - Links to files on GitHub pointed at the master (ROS 1) branch; one of
+  them, test_compose.launch.py, does not exist there.
+  - Dead or moved sites: ardupilot.com, dev.ardupilot.com, pixhawk.org SITL
+  page, Eigen, cog.
+  - Package website links: ROS wiki to the current documentation.
+  - libmavconn README: the shared io example used asio::io_service, which
+  the API no longer takes; wss-l lists verify=; pointer to the options.
+  - Installation: the same distro in the example as in the links.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* Merge pull request `#2413 <https://github.com/mavlink/mavros/issues/2413>`_ from mavlink/mavconn-peers
+  libmavconn, router: peers, TCP reconnect, WebSocket and TLS links
+* libmavconn: send without the queue when nothing is waiting
+  Sending a message used to mean a queue node, a handler posted to the
+  io thread, an asynchronous send and its completion handler, with the
+  link mutex taken three times. On the router io thread that was about
+  0.8 us of user time per message and target, more than parsing and
+  routing together.
+  UDP, TCP and plain WebSocket links now write to the socket right in
+  the caller's thread, with one system call, when nothing is queued. The
+  queue is left for a full socket buffer, UDP batching and TLS. UDP
+  receive waits for the socket to become readable and then takes up to
+  32 datagrams, instead of a trip through the reactor for each.
+  New mavros-router-forward-benchmark: UDP in, route, UDP out, with the
+  CPU time of the io thread per message.
+  before    after
+  io thread user time, 1 GCS   2.1 us    1.0 us
+  io thread user time, 4 GCS   4.4 us    1.3 us
+  forwarded messages/s, 1 GCS  330k      560k
+  UDP link, messages/s         600k      1.74M
+  TCP link, messages/s         978k      1.47M
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* router: targeted messages only to known destinations, safe link replacement
+  From the review of the branch:
+  - Routing follows the MAVLink rules: a targeted message goes to where
+  the component was heard, else to where its system was, and nowhere if
+  the system is unknown. It used to be broadcast in the last two cases,
+  and also when the only match was on the source endpoint.
+  - The link or publisher an endpoint sends through is taken into the
+  route index when it is built. open() and close() replace it under a
+  mutex and flag the index, so the routing threads no longer read a
+  pointer another thread is changing. When an index is replaced, the
+  references of all threads to the old one are dropped, which is what
+  frees a closed link.
+  - A link opened anew starts its peer ids over: what the peers of the
+  old one taught is forgotten.
+  - New read-only parameter max_remotes_per_peer (1024): how many remote
+  addresses are learned from one peer.
+  - The index cache keeps index and version together, the message
+  counters are on a cache line of their own.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* router: route and learn without locks on the per-message path
+  Routing took a shared lock on the index and copied the targets, with
+  their reference counts, for every message. Receiving took an exclusive
+  lock on the endpoint's address set for every message.
+  The index is immutable now and replaced as a whole when something
+  changes. A routing thread keeps its own reference and compares a
+  version number, so a message costs two loads of read-mostly atomics.
+  The receive path checks a small lock-free table of sources already
+  recorded in the current sweep epoch before it goes for the lock.
+  mavros-router-select-benchmark, one thread: 2.6M -> 5.1M messages/s.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* libmavconn: peer limits from the URL, inline vector moved from mavros
+  The limits on learned UDP remotes (16) and TCP server clients (64) were
+  compile-time constants. They are defaults now, and ?max_peers=N in the
+  URL changes them.
+  InlineVector moves from mavros to libmavconn, which uses it for the
+  destinations of a message, so that sending to a few peers does not
+  allocate. mavros/inline_vector.hpp keeps the old name working.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* Merge pull request `#2409 <https://github.com/mavlink/mavros/issues/2409>`_ from xia-chao/battery-unknown-values
+  mavros: handle unknown battery values
+* router: track remotes per peer and route targeted messages to the peer
+  An endpoint may have several peers behind it: the clients of a TCP or
+  WebSocket server, the remotes of a UDP socket. The router now remembers
+  which peer each remote address (sysid.compid) was heard from, and sends
+  a targeted message to that peer only. Before, the link sent it to every
+  client, or to whichever UDP remote spoke last.
+  - Remote addresses of a peer are forgotten when the peer closes.
+  - A learned UDP peer with no remote address left is dropped after two
+  stale sweeps. The sweep period is the new stale_remote_period
+  parameter (default 60 s, as before).
+  - Addresses are not learned from frames that failed the checksum or the
+  signature check.
+  - A client link that is not connected reports that in diagnostics; the
+  endpoint lists its peers.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* Merge pull request `#2410 <https://github.com/mavlink/mavros/issues/2410>`_ from mavlink/setpoint-global-to-local-state
+  setpoint_position: require known position state for global_to_local
+* Merge pull request `#2408 <https://github.com/mavlink/mavros/issues/2408>`_ from mavlink/uas-contain-handler-exceptions
+  mavros: contain exceptions from plugin message handlers
+* setpoint_position: require known position state for global_to_local
+  ~/global_to_local converted the target using current_gps and
+  current_local_pos whether or not either had ever been received: both
+  were uninitialised Eigen vectors, so a target published before the
+  first global_position/global or local_position/pose message produced
+  a LOCAL_NED setpoint computed from garbage.
+  Keep the state in std::optional with the receive time. On every GPS
+  update capture a global/local pair; refuse to send while no pair is
+  known, when it is older than 2 s, or when the target is not finite.
+  The guard commented "only send if current gps is updated" compared
+  the request stamp with the previous request stamp (truncated to
+  uint32 ms), never with a GPS time. Drop it: the setpoint is now
+  computed from the pair captured at the GPS update, so repeated
+  targets between two fixes give the same setpoint.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* mavros: handle unknown battery values
+  Unmeasured current / percentage become NaN, battery 0 falls back to the
+  SYS_STATUS voltage, and unknown voltage reports No data.
+* mavros: contain exceptions from plugin message handlers
+  UAS::plugin_route() called every handler without a try/catch, and the
+  executor thread spins bare, so an exception thrown while handling a
+  message from the link terminated the whole node. Catch per handler,
+  log (throttled) and carry on with the remaining handlers.
+  UAS::recv_message() asserted on a Mavlink message that fails
+  conversion (for example a partial signature block), which throws from
+  the subscription callback. Log and drop it instead, as the router does.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* Merge pull request `#2405 <https://github.com/mavlink/mavros/issues/2405>`_ from xia-chao/setpoint-global-altitude
+  mavros: convert global setpoint altitude to MSL
+* mavros: document datum conversion for global setpoint
+  Say the altitude is WGS84 ellipsoid height, republish the test sample
+  until captured, and drop the duplicate geoid skip and unused includes.
+  Co-authored-by: Vladimir Ermakov <vooon341@gmail.com>
+* mavros: convert global setpoint altitude to MSL
+  GeoPoint.altitude is WGS84 above the ellipsoid, while
+  SET_POSITION_TARGET_GLOBAL_INT.alt is MSL, so add the geoid offset
+  before sending.
+* Merge pull request `#2403 <https://github.com/mavlink/mavros/issues/2403>`_ from xia-chao/home-altitude-msl
+  mavros: fix home position altitude units
+* mavros: round home altitude and pin correction direction
+  Use std::lround to avoid a one-millimeter truncation bias. Cover the
+  correction direction with a threshold below the ellipsoid height.
+  Co-authored-by: Vladimir Ermakov <vooon341@gmail.com>
+* mavros: fix home position altitude units
+  SET_HOME_POSITION.altitude is MSL in millimeters; GeoPoint.altitude
+  is WGS84 in meters. Convert the geoid offset before scaling.
+* Merge pull request `#2392 <https://github.com/mavlink/mavros/issues/2392>`_ from vishwagw/mission-state
+  waypoint: publish mission state from MISSION_CURRENT
+* waypoint: publish mission state
+  Publish the MISSION_CURRENT extension fields (total, mission_state,
+  mission_mode, mission_id) on the new latched ~mission/state topic as
+  mavros_msgs/MissionState, so clients can tell a paused or completed mission
+  from an active one. Closes `#2263 <https://github.com/mavlink/mavros/issues/2263>`_.
+  The state is published after the current-item handling and outside the
+  plugin lock, so ~/state never runs ahead of the latched ~/waypoints.
+  MissionBase gets a no-op virtual publish_mission_state(), declared after
+  the existing virtual methods; only the mission plugin overrides it.
+  Tests cover the published fields, the message constants against MAVLink
+  MISSION_STATE, an FCU without the extension fields, and a state change
+  without a current-item change. The tests that put the current item past
+  an empty list complete the pull the plugin starts.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  Claude-Session: https://claude.ai/code/session_01G8PHhQPvgtJzWE1sUvEpiE
+* Merge pull request `#2394 <https://github.com/mavlink/mavros/issues/2394>`_ from xia-chao/position-header-frames
+  fill header frames on lt_marker and home position
+* landing_target: use the target frame for pose, marker and TF
+  Also document the home position map frame and use the standard test
+  licence header.
+  Co-authored-by: Vladimir Ermakov <vooon341@gmail.com>
+* fill header frames on lt_marker and home position
+  Copy the pose header to lt_marker and set the map frame on home
+  position so both carry a reference frame.
+* Merge pull request `#2393 <https://github.com/mavlink/mavros/issues/2393>`_ from xia-chao/wind-estimation-header-frame
+  fix published frame ids
+* mavros: fix published frame ids
+  Use the configured map frame for wind_estimation and a valid
+  slash-free frame name for rangefinder.
+* Merge pull request `#2391 <https://github.com/mavlink/mavros/issues/2391>`_ from xia-chao/unknown-covariance-all-zero
+  mavros: zero unknown covariance
+* mavros: zero unknown covariance
+  Publish all-zero unknown covariance on `global_position/~/local` and APM
+  `wind_estimation`. `Imu`/`NavSatFix` markers stay unchanged.
+* Merge pull request `#2389 <https://github.com/mavlink/mavros/issues/2389>`_ from mavlink/test-skip-without-geoid
+  mavros: test: skip UAS tests without geoid dataset
+* mavros: test: skip UAS tests without geoid dataset
+  UAS loads the egm96-5 geoid model on construction and throws when
+  the dataset is missing. The dataset is not a package dependency, so
+  on the ROS build farm every test which creates a UAS fails in SetUp().
+  Skip these tests from the fixture constructor when the dataset
+  can't be loaded. GitHub CI installs the dataset and still runs them.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* Merge pull request `#2385 <https://github.com/mavlink/mavros/issues/2385>`_ from vishwagw/local-position-cover-enu
+  local_position: test off-diagonal covariance terms
+* local_position: test off-diagonal covariance terms
+  Cover the x/z, vx/vz and ax/az terms of LOCAL_POSITION_NED_COV, which
+  must change sign going from NED to ENU, and the twist block with a
+  non-unit attitude quaternion.
+  Document that the odometry orientation covariance uses world axes while
+  imu ~/data keeps body axes.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* Merge pull request `#2386 <https://github.com/mavlink/mavros/issues/2386>`_ from xia-chao/fix/covariance-frames
+  local_position: convert covariance to published frames
+* local_position: move covariance helpers to frame_tf
+  Move covariance_block and covariance_is_finite from the plugin to
+  frame_tf.hpp and cover them in the frame conversion tests.
+  Make the unknown covariance test require all-zero twist and accel
+  blocks, so it fails without the NaN check on covariance[0].
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* local_position: reuse covariance helpers and handle unknown input
+  Use the frame_tf helper, normalise the quaternion, and keep non-finite
+  blocks unknown. Cover them in tests.
+  Co-authored-by: Vladimir Ermakov <vooon341@gmail.com>
+* local_position: convert covariance to published frames
+  Rebuild the NED 9x9 covariance and rotate it to ENU and base_link.
+* Merge pull request `#2378 <https://github.com/mavlink/mavros/issues/2378>`_ from vishwagw/local-position-att-cov
+  local_position: fill orientation and angular velocity covariance
+* Merge pull request `#2377 <https://github.com/mavlink/mavros/issues/2377>`_ from xia-chao/fix/ftp-burst-gap
+  ftp: recover duplicate and trailing burst packets
+* ftp: end a retried burst at the real end of file
+  ArduPilot virtual files report an estimated size in the open ACK.
+  A restarted burst ending at EOF with no new data is the real end.
+* test: add attitude covariance tests
+  test_attitude_covariance covers imu and local_position together: FCU
+  covariance in ~/data and on ATTITUDE_QUATERNION data, NaN and zero
+  covariance fallback, ~/odom orientation block only with
+  ATTITUDE_QUATERNION_COV, and clearing it on an unknown covariance.
+  test_frame_conversions covers mavlink_to_attitude_covariance().
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  Claude-Session: https://claude.ai/code/session_01G8PHhQPvgtJzWE1sUvEpiE
+* test: share TopicCapture and discovery waits in test_plugin_helpers
+  Move the topic capture and DDS discovery wait helpers into
+  test_plugin_helpers.hpp so plugin tests stop duplicating them.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  Claude-Session: https://claude.ai/code/session_01G8PHhQPvgtJzWE1sUvEpiE
+* local_position: fill orientation covariance from ATTITUDE_QUATERNION_COV
+  Resolve the TODO in handle_local_position_ned_cov: keep the last valid
+  attitude covariance from ATTITUDE_QUATERNION_COV and put it, rotated to the
+  world frame of the pose, in the orientation block of ~/odom and ~/pose_cov.
+  Without it (PX4 and ArduPilot do not send the message by default) the block
+  stays zero as before. MAVLink attitude messages carry no angular velocity
+  covariance, so the twist block is unchanged.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  Claude-Session: https://claude.ai/code/session_01G8PHhQPvgtJzWE1sUvEpiE
+* imu: handle ATTITUDE_QUATERNION_COV
+  Keep the last valid attitude covariance from ATTITUDE_QUATERNION_COV and
+  use it for ~/data instead of the ~orientation_stdev estimate (aircraft axes
+  rotated to base_link for the ENU message). The data published from ATTITUDE
+  and ATTITUDE_QUATERNION gets it too; ATTITUDE_QUATERNION_COV itself is only
+  published when neither of them is streamed, so a slow _COV stream does not
+  lower the ~/data rate.
+  frame_tf: add mavlink_to_attitude_covariance(). NaN in element 0, or a
+  non-finite or non-positive diagonal, is treated as unknown.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  Claude-Session: https://claude.ai/code/session_01G8PHhQPvgtJzWE1sUvEpiE
+* ftp: recover duplicate and trailing burst packets
+* Merge pull request `#2371 <https://github.com/mavlink/mavros/issues/2371>`_ from Abtektas/Abtektas/px4-custom-modes
+  mavros: add missing PX4 custom modes and POSCTL sub modes
+* mavros: restore PX4 sub mode fallback, keep report-only modes unsettable
+  An unknown sub mode of a named main mode (for example POSCTL 3.3) is
+  reported as that main mode again, not as a raw CMODE(n). An unknown
+  AUTO sub mode stays CMODE(n), since AUTO has no name of its own. The
+  "Unknown sub-mode" warning now applies to every main mode and is
+  throttled to 30 s instead of firing on every HEARTBEAT.
+  PX4 rejects Termination, VTOL Takeoff and Descend in a set mode
+  command, and switches to plain Position mode for Orbit. Move these
+  names to a to-string-only map, so set_mode no longer sends them.
+  Add Manual Parking (main mode 12, settable) and Descend (AUTO sub mode
+  20) from PX4 main, and give every enumerator an explicit value.
+  Test RATTITUDE, AUTO.RTGS, Manual Parking, the report-only modes and
+  unknown sub modes.
+  Assisted-by: Claude:claude-opus-5-5
+* mavros: add missing PX4 custom modes and POSCTL sub modes
+  The PX4 custom mode table was last updated in 2021. Since then PX4 added
+  the Orbit and Position Slow sub modes of POSCTL, Termination, Altitude
+  Cruise, VTOL Takeoff, External 1-8 and Guided Course.
+  str_mode_px4() dropped the sub mode for every main mode except AUTO, so
+  Orbit and Position Slow were reported as "POSCTL" and logged
+  "PX4: Unknown sub-mode 3.x" on every heartbeat. The other new modes were
+  shown as CMODE(n) and could not be set by name.
+  Add the modes, keep the sub mode for POSCTL, and add a unit test that
+  round-trips every PX4 mode string.
+  Assisted-by: Claude:claude-opus-5-5
+* sys_status: log 'Protocol' level EVENTs at DEBUG (`#2369 <https://github.com/mavlink/mavros/issues/2369>`_)
+  EVENT log level 8 ('Protocol') marks events that should not be displayed
+  to users (MAVLink events interface). PX4 sends its health and arming
+  check summaries at this level; they fell into the default branch and
+  were logged as WARN "FCU: UNK(8): EVENT ...". Log them at DEBUG instead.
+  The status_event publication is unchanged.
+  Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+* sys_status: log 'Protocol' level EVENTs at DEBUG
+  EVENT log level 8 ('Protocol') marks events that should not be displayed
+  to users (MAVLink events interface). PX4 sends its health and arming
+  check summaries at this level; they fell into the default branch and
+  were logged as WARN "FCU: UNK(8): EVENT ...". Log them at DEBUG instead.
+  The status_event publication is unchanged.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+* Merge pull request `#2367 <https://github.com/mavlink/mavros/issues/2367>`_ from ctu-mrs/feat/uas-tf-static-only
+  mavros: optional /tf_static-only tf listener for the UAS
+* sys_time: report convergence in the Time Sync diagnostic and TimesyncStatus (`#2368 <https://github.com/mavlink/mavros/issues/2368>`_)
+  * sys_time: say in TimesyncStatus whether the estimate has converged
+  estimated_offset_ns is the filter's running value, non-zero from the
+  first accepted sample, while UAS::synchronise_stamp() only converts FCU
+  timestamps once convergence_window samples have been used (and again
+  from zero after a time jump resets the filter). Nothing published said
+  which, so a node could not tell whether FCU-stamped messages carry the
+  FCU's time or the receive time.
+  TimesyncStatus gains `converged`, set from the same check that decides
+  whether the offset is handed to the UAS.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  * sys_time: report convergence and rejected samples in the Time Sync diagnostic
+  "Time Sync" only measured how often TIMESYNC samples arrived, so it read
+  "Normal" while the estimate was still converging (FCU timestamps not yet
+  converted), while every sample was being rejected for a high round-trip
+  time, and while the filter kept resetting after time jumps; those were
+  only log lines. With timesync_rate set and timesync_mode NONE or
+  PASSTHROUGH it read ERROR "No events recorded.", though nothing is
+  requested in those modes.
+  The diagnostic now also reports, in order of precedence after the
+  existing checks:
+  - WARN "No samples accepted." when every sample in the window was
+  rejected (high RTT or high deviation);
+  - WARN "Not converged (n/window samples)." until convergence_window
+  samples have been used, as GPS warns before a fix: FCU timestamps are
+  the receive time until then;
+  - OK "Disabled (timesync_mode NONE)" (or PASSTHROUGH).
+  New fields: converged, samples against the convergence window, the
+  offset in use (0 until converged), rejected samples by reason, and
+  filter resets after time jumps.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  * sys_time: address review: offset in use, reset, rate bound, wiring tests
+  - `converged` (TimesyncStatus and the diagnostic) now says whether the
+  estimate is handed to the UAS. The UAS gets it from the sample after
+  convergence_window samples have been used (set_time_offset() runs
+  before `sequence++`), so `sync_converged()` was one sample early.
+  - reset_filter() also zeroes the UAS offset: after a time jump FCU
+  timestamps were still converted with the old estimate until the next
+  accepted sample, while `converged` was already false.
+  - "Time offset in use" is UAS::get_time_offset(), not a recomputation.
+  - The diagnostic's progress is set when convergence_window is: before
+  the first sample it read "Converged: True", "0 / 0".
+  - The upper rate bound follows timesync_rate instead of a fixed 10 Hz,
+  so a rate above 11 Hz no longer reads "Frequency too high." and hides
+  the convergence state.
+  - PRIu32 for the uint32_t fields.
+  Plugin-level tests cover the wiring: the state before the first sample,
+  mode NONE, a reply beyond max_rtt_sample, a converged estimate at 20 Hz,
+  and a time jump (filter reset counted, UAS offset zeroed). Each fails
+  with its part of the wiring removed.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  * sys_time: hand the estimate to the UAS once convergence_window samples are used
+  set_time_offset() ran before `sequence++`, so the UAS got the estimate
+  one sample after convergence_window samples had been used, and one
+  sample after sync_converged() turned true. Increment first: the offset
+  is used from the convergence_window-th sample, as the parameter's
+  comment describes, and sync_converged() again says whether FCU
+  timestamps are converted with it, so `converged` and the diagnostic use
+  it instead of a separate flag.
+  The handover sample's gains are scheduled at (window - 1) / window
+  rather than the final ones; the difference is negligible.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  * sys_time: keep the timesync state consistent across parameter changes
+  - A timesync_mode change resets the filter (zeroing the UAS offset) and
+  forgets pending requests: an estimate kept from MAVLINK mode would
+  keep converting FCU timestamps in NONE, and be added to them in
+  PASSTHROUGH. Setting the same mode again keeps the estimate.
+  - A timesync_rate change between two non-zero rates registered the
+  "Time Sync" diagnostic again: two identical statuses, and run() twice
+  per update, which advanced its windows twice.
+  - A convergence_window change hands the estimate to the UAS (or takes
+  it back) at once, rather than at the next accepted sample, which never
+  comes with mode NONE.
+  - The filter's state and settings are locked. The TIMESYNC handler
+  runs on the UAS node and the parameter callbacks on this plugin's
+  node, on different threads of the multi-threaded executor, so a
+  parameter change could interleave with a sample: a reset between a
+  sample's sync_converged() check and its set_time_offset() handed the
+  old estimate back to the UAS. A sample taken just before a switch to
+  NONE or PASSTHROUGH is ignored.
+  - The filter gain settings are zero-initialised (a mode change in the
+  constructor resets the filter before they are declared), and
+  TimesyncStatus.converged says it is published with each sample.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  * sys_time: optional warning for too few TIMESYNC replies
+  "Frequency too low." fires below 0.009 Hz over a window of about ten
+  updates, where one reply already measures 0.1 Hz: in practice it only
+  distinguishes some replies from none. Losing most replies goes
+  unreported, though the estimate converges and tracks drift more slowly.
+  The diagnostic now counts requests too and reports "Replies per
+  request" while requesting. timesync_min_reply_ratio (default 0, off)
+  makes fewer replies per request than that a warning, "Too few replies
+  (n/m)."; it is a parameter because a sensible value depends on the link.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  * sys_time: address review: rate bound, stale diagnostic, mode race, params
+  - Rate bound: the window holds whole replies, so at low rates one reply
+  more than timesync_rate allows was "Frequency too high." (0.6 vs 0.55
+  Hz at 0.5 Hz). One extra reply is allowed. A rate change restarts the
+  window, which held counts from the old rate, or from before the
+  diagnostic was removed with rate 0.
+  - Reply ratio: likewise one reply may still be in flight, so a ratio of
+  1 no longer warns on a lossless link.
+  - Stale diagnostic: reset_filter() pushes the filter's progress, so a
+  mode or gain change no longer leaves "Converged: True" and the old
+  offset showing. The progress is one snapshot (samples, window, in use,
+  offset in use, estimate) passed to tick() and set_progress().
+  - Mode race: a sample carries the mode it was taken in and is dropped if
+  the mode changed since. A MAVLINK reply taken just before a switch to
+  ONBOARD could start the ONBOARD estimate with the FCU's offset. On a
+  mode change the estimate is dropped before other plugins see the new
+  mode.
+  - Parameters: convergence_window below 1 and timesync_min_reply_ratio
+  outside [0, 1] (or NaN) are rejected. With 0 the empty filter counted
+  as converged, and a negative window printed as 4294967295.
+  - The status is published and the time jump and RTT messages logged
+  after filter_mutex is released. The diagnostic is still updated under
+  it, so a concurrent reset's progress is not overwritten by a sample's.
+  - Tests: force the diagnostic updater instead of waiting for it at 1 Hz;
+  guard an empty vector after a timeout; raise max_rtt_sample and
+  max_deviation_sample where scheduling delays could reject a sample.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  * docs: regenerate sys_time plugin docs
+  Regenerated with ./tools/gendoc.sh. Only the sys_time entries are kept:
+  the local clang-18 toolchain differs from the one the docs were last
+  generated with, and changes unrelated plugins (e.g. drops msg_id).
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  ---------
+  Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+* mavros: optional /tf_static-only tf listener for the UAS
+  The UAS always creates a tf2 TransformListener with its own node and
+  thread that subscribes to /tf and /tf_static. In-tree, only odometry and
+  TF2ListenerMixin (fake_gps, landing_target, vision_pose_estimate) read
+  the buffer, and odometry with the default frame ids needs only static
+  transforms the UAS publishes itself.
+  With tf.static_only (read-only, default false) the UAS subscribes to
+  /tf_static itself instead of creating the listener: no /tf subscription,
+  no listener node or thread. TransformListener's static_only option is
+  not used: it is missing on Humble and older Jazzy, and the constructor
+  that takes node interfaces differs on Lyrical/Rolling. The subscription
+  has its own callback group, no intra-process (transient_local) and the
+  listener's QoS overrides. The buffer is marked as filled by another
+  thread, so lookups with a timeout keep working. TF2ListenerMixin gets
+  only static transforms in this mode: tf2_start() warns and its lookups
+  do not wait.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+* Contributors: A.Burak Tektas, Alex Youngs, Vishwa GW, Vladimir Ermakov, Vojtech Spurny, Xia Chao, vishwagw
+
 2.17.0 (2026-11-11)
 -------------------
 * Merge pull request `#2358 <https://github.com/mavlink/mavros/issues/2358>`_ from agyoungs/sys-time-match-timesync-replies

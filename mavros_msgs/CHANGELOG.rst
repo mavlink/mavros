@@ -2,6 +2,200 @@
 Changelog for package mavros_msgs
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+* Merge pull request `#2423 <https://github.com/mavlink/mavros/issues/2423>`_ from mavlink/esc-info-temperature
+  extras: esc_status: publish ESC_INFO temperature in degC
+* extras: esc_status: publish ESC_INFO temperature in degC
+  ESC_INFO.temperature is in cdegC, but the plugin multiplied it by 100, so
+  25 degC was published as 250000 and the INT16_MAX "not supplied" marker
+  as 3276700.
+  ESCInfoItem.temperature is now float32 in degC, like ESCTelemetryItem,
+  and NaN when the ESC does not supply it.
+  Fixes `#2421 <https://github.com/mavlink/mavros/issues/2421>`_
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* Merge pull request `#2418 <https://github.com/mavlink/mavros/issues/2418>`_ from mavlink/cog-check
+  msgs, sys_status: sync with pymavlink 2.4.50, extended sensor status, cog check in CI
+* msgs: add extended sensor bit-fields to SysStatus
+  SYS_STATUS carries onboard_control_sensors\_{present,enabled,health}_extended
+  (MAV_SYS_STATUS_SENSOR_EXTENDED). They are valid when sensors_present has
+  MAV_SYS_STATUS_EXTENSION_USED set.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* msgs, mavros: regenerate cog output with pymavlink 2.4.50
+  The generated regions were last produced with pymavlink 2.4.49, while
+  tools/uv.lock pins 2.4.50. Additive sync with the MAVLink definitions:
+  new MAV_CMD constants in CommandCode.msg, new Tunnel payload types,
+  new MAV_TYPE and MAV_COMPONENT names, the EXTENSION_USED sensor flag,
+  and updated descriptions.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* Merge pull request `#2416 <https://github.com/mavlink/mavros/issues/2416>`_ from mavlink/docs-consistency
+  docs: stale links and connection URL examples
+* docs: fix stale links, libmavconn README after the peers change
+  - Links to files on GitHub pointed at the master (ROS 1) branch; one of
+  them, test_compose.launch.py, does not exist there.
+  - Dead or moved sites: ardupilot.com, dev.ardupilot.com, pixhawk.org SITL
+  page, Eigen, cog.
+  - Package website links: ROS wiki to the current documentation.
+  - libmavconn README: the shared io example used asio::io_service, which
+  the API no longer takes; wss-l lists verify=; pointer to the options.
+  - Installation: the same distro in the example as in the links.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* Merge pull request `#2392 <https://github.com/mavlink/mavros/issues/2392>`_ from vishwagw/mission-state
+  waypoint: publish mission state from MISSION_CURRENT
+* waypoint: publish mission state
+  Publish the MISSION_CURRENT extension fields (total, mission_state,
+  mission_mode, mission_id) on the new latched ~mission/state topic as
+  mavros_msgs/MissionState, so clients can tell a paused or completed mission
+  from an active one. Closes `#2263 <https://github.com/mavlink/mavros/issues/2263>`_.
+  The state is published after the current-item handling and outside the
+  plugin lock, so ~/state never runs ahead of the latched ~/waypoints.
+  MissionBase gets a no-op virtual publish_mission_state(), declared after
+  the existing virtual methods; only the mission plugin overrides it.
+  Tests cover the published fields, the message constants against MAVLink
+  MISSION_STATE, an FCU without the extension fields, and a state change
+  without a current-item change. The tests that put the current item past
+  an empty list complete the pull the plugin starts.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  Claude-Session: https://claude.ai/code/session_01G8PHhQPvgtJzWE1sUvEpiE
+* Merge pull request `#2371 <https://github.com/mavlink/mavros/issues/2371>`_ from Abtektas/Abtektas/px4-custom-modes
+  mavros: add missing PX4 custom modes and POSCTL sub modes
+* msgs: add State mode constants for the new PX4 modes
+  Add MODE_PX4\_* constants for the PX4 mode names that mavros now
+  reports: Position Slow, Orbit, Altitude Cruise, Manual Parking,
+  Termination, VTOL Takeoff, External 1-8, Guided Course and Descend.
+  Clients can compare state.mode against these instead of string
+  literals.
+  Assisted-by: Claude:claude-opus-5-5
+* sys_time: report convergence in the Time Sync diagnostic and TimesyncStatus (`#2368 <https://github.com/mavlink/mavros/issues/2368>`_)
+  * sys_time: say in TimesyncStatus whether the estimate has converged
+  estimated_offset_ns is the filter's running value, non-zero from the
+  first accepted sample, while UAS::synchronise_stamp() only converts FCU
+  timestamps once convergence_window samples have been used (and again
+  from zero after a time jump resets the filter). Nothing published said
+  which, so a node could not tell whether FCU-stamped messages carry the
+  FCU's time or the receive time.
+  TimesyncStatus gains `converged`, set from the same check that decides
+  whether the offset is handed to the UAS.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  * sys_time: report convergence and rejected samples in the Time Sync diagnostic
+  "Time Sync" only measured how often TIMESYNC samples arrived, so it read
+  "Normal" while the estimate was still converging (FCU timestamps not yet
+  converted), while every sample was being rejected for a high round-trip
+  time, and while the filter kept resetting after time jumps; those were
+  only log lines. With timesync_rate set and timesync_mode NONE or
+  PASSTHROUGH it read ERROR "No events recorded.", though nothing is
+  requested in those modes.
+  The diagnostic now also reports, in order of precedence after the
+  existing checks:
+  - WARN "No samples accepted." when every sample in the window was
+  rejected (high RTT or high deviation);
+  - WARN "Not converged (n/window samples)." until convergence_window
+  samples have been used, as GPS warns before a fix: FCU timestamps are
+  the receive time until then;
+  - OK "Disabled (timesync_mode NONE)" (or PASSTHROUGH).
+  New fields: converged, samples against the convergence window, the
+  offset in use (0 until converged), rejected samples by reason, and
+  filter resets after time jumps.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  * sys_time: address review: offset in use, reset, rate bound, wiring tests
+  - `converged` (TimesyncStatus and the diagnostic) now says whether the
+  estimate is handed to the UAS. The UAS gets it from the sample after
+  convergence_window samples have been used (set_time_offset() runs
+  before `sequence++`), so `sync_converged()` was one sample early.
+  - reset_filter() also zeroes the UAS offset: after a time jump FCU
+  timestamps were still converted with the old estimate until the next
+  accepted sample, while `converged` was already false.
+  - "Time offset in use" is UAS::get_time_offset(), not a recomputation.
+  - The diagnostic's progress is set when convergence_window is: before
+  the first sample it read "Converged: True", "0 / 0".
+  - The upper rate bound follows timesync_rate instead of a fixed 10 Hz,
+  so a rate above 11 Hz no longer reads "Frequency too high." and hides
+  the convergence state.
+  - PRIu32 for the uint32_t fields.
+  Plugin-level tests cover the wiring: the state before the first sample,
+  mode NONE, a reply beyond max_rtt_sample, a converged estimate at 20 Hz,
+  and a time jump (filter reset counted, UAS offset zeroed). Each fails
+  with its part of the wiring removed.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  * sys_time: hand the estimate to the UAS once convergence_window samples are used
+  set_time_offset() ran before `sequence++`, so the UAS got the estimate
+  one sample after convergence_window samples had been used, and one
+  sample after sync_converged() turned true. Increment first: the offset
+  is used from the convergence_window-th sample, as the parameter's
+  comment describes, and sync_converged() again says whether FCU
+  timestamps are converted with it, so `converged` and the diagnostic use
+  it instead of a separate flag.
+  The handover sample's gains are scheduled at (window - 1) / window
+  rather than the final ones; the difference is negligible.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  * sys_time: keep the timesync state consistent across parameter changes
+  - A timesync_mode change resets the filter (zeroing the UAS offset) and
+  forgets pending requests: an estimate kept from MAVLINK mode would
+  keep converting FCU timestamps in NONE, and be added to them in
+  PASSTHROUGH. Setting the same mode again keeps the estimate.
+  - A timesync_rate change between two non-zero rates registered the
+  "Time Sync" diagnostic again: two identical statuses, and run() twice
+  per update, which advanced its windows twice.
+  - A convergence_window change hands the estimate to the UAS (or takes
+  it back) at once, rather than at the next accepted sample, which never
+  comes with mode NONE.
+  - The filter's state and settings are locked. The TIMESYNC handler
+  runs on the UAS node and the parameter callbacks on this plugin's
+  node, on different threads of the multi-threaded executor, so a
+  parameter change could interleave with a sample: a reset between a
+  sample's sync_converged() check and its set_time_offset() handed the
+  old estimate back to the UAS. A sample taken just before a switch to
+  NONE or PASSTHROUGH is ignored.
+  - The filter gain settings are zero-initialised (a mode change in the
+  constructor resets the filter before they are declared), and
+  TimesyncStatus.converged says it is published with each sample.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  * sys_time: optional warning for too few TIMESYNC replies
+  "Frequency too low." fires below 0.009 Hz over a window of about ten
+  updates, where one reply already measures 0.1 Hz: in practice it only
+  distinguishes some replies from none. Losing most replies goes
+  unreported, though the estimate converges and tracks drift more slowly.
+  The diagnostic now counts requests too and reports "Replies per
+  request" while requesting. timesync_min_reply_ratio (default 0, off)
+  makes fewer replies per request than that a warning, "Too few replies
+  (n/m)."; it is a parameter because a sensible value depends on the link.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  * sys_time: address review: rate bound, stale diagnostic, mode race, params
+  - Rate bound: the window holds whole replies, so at low rates one reply
+  more than timesync_rate allows was "Frequency too high." (0.6 vs 0.55
+  Hz at 0.5 Hz). One extra reply is allowed. A rate change restarts the
+  window, which held counts from the old rate, or from before the
+  diagnostic was removed with rate 0.
+  - Reply ratio: likewise one reply may still be in flight, so a ratio of
+  1 no longer warns on a lossless link.
+  - Stale diagnostic: reset_filter() pushes the filter's progress, so a
+  mode or gain change no longer leaves "Converged: True" and the old
+  offset showing. The progress is one snapshot (samples, window, in use,
+  offset in use, estimate) passed to tick() and set_progress().
+  - Mode race: a sample carries the mode it was taken in and is dropped if
+  the mode changed since. A MAVLINK reply taken just before a switch to
+  ONBOARD could start the ONBOARD estimate with the FCU's offset. On a
+  mode change the estimate is dropped before other plugins see the new
+  mode.
+  - Parameters: convergence_window below 1 and timesync_min_reply_ratio
+  outside [0, 1] (or NaN) are rejected. With 0 the empty filter counted
+  as converged, and a negative window printed as 4294967295.
+  - The status is published and the time jump and RTT messages logged
+  after filter_mutex is released. The diagnostic is still updated under
+  it, so a concurrent reset's progress is not overwritten by a sample's.
+  - Tests: force the diagnostic updater instead of waiting for it at 1 Hz;
+  guard an empty vector after a timeout; raise max_rtt_sample and
+  max_deviation_sample where scheduling delays could reject a sample.
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  * docs: regenerate sys_time plugin docs
+  Regenerated with ./tools/gendoc.sh. Only the sys_time entries are kept:
+  the local clang-18 toolchain differs from the one the docs were last
+  generated with, and changes unrelated plugins (e.g. drops msg_id).
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  ---------
+  Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+* Contributors: A.Burak Tektas, Alex Youngs, Vishwa GW, Vladimir Ermakov
+
 2.17.0 (2026-11-11)
 -------------------
 * Merge branch 'ros2' into feat/rt-sched-fifo-upstream

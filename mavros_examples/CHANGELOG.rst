@@ -2,6 +2,22 @@
 Changelog for package mavros_examples
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+* Merge pull request `#2416 <https://github.com/mavlink/mavros/issues/2416>`_ from mavlink/docs-consistency
+  docs: stale links and connection URL examples
+* docs: fix stale links, libmavconn README after the peers change
+  - Links to files on GitHub pointed at the master (ROS 1) branch; one of
+  them, test_compose.launch.py, does not exist there.
+  - Dead or moved sites: ardupilot.com, dev.ardupilot.com, pixhawk.org SITL
+  page, Eigen, cog.
+  - Package website links: ROS wiki to the current documentation.
+  - libmavconn README: the shared io example used asio::io_service, which
+  the API no longer takes; wss-l lists verify=; pointer to the options.
+  - Installation: the same distro in the example as in the links.
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+* Contributors: Vladimir Ermakov
+
 2.17.0 (2026-11-11)
 -------------------
 
