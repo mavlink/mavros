@@ -122,6 +122,30 @@ def test_ParamFile_load(file_class, file_name, expected_len):
     assert expected_len == len(pf.parameters)
 
 
+def test_ParamFile_load_scientific_notation():
+    # QGC writes small float parameters in shortest round-trip form, e.g. 1e-06.
+    qgc_file = io.StringIO(
+        "# Onboard parameters for Vehicle 1\n"
+        "#\n"
+        "# Vehicle-Id Component-Id Name Value Type\n"
+        "1\t1\tSENS_BOARD_X_OFF\t1e-06\t9\n"
+        "1\t1\tBAT1_V_CHARGED\t25.0\t9\n"
+        "1\t1\tSYS_AUTOSTART\t4001\t6\n"
+    )
+    pf = QGroundControlParam().load(qgc_file)
+
+    assert pf.parameters["SENS_BOARD_X_OFF"].value == 1e-06
+    assert isinstance(pf.parameters["SENS_BOARD_X_OFF"].value, float)
+    assert pf.parameters["BAT1_V_CHARGED"].value == 25.0
+    assert isinstance(pf.parameters["SYS_AUTOSTART"].value, int)
+
+    mavproxy_file = io.StringIO("SENS_BOARD_X_OFF   1e-06\nSYS_AUTOSTART   4001\n")
+    pf = MavProxyParam().load(mavproxy_file)
+
+    assert pf.parameters["SENS_BOARD_X_OFF"].value == 1e-06
+    assert isinstance(pf.parameters["SYS_AUTOSTART"].value, int)
+
+
 SAVE_PARAMS = {
     "TEST_I": Parameter("TEST_I", value=100),
     "TEST_F": Parameter("TEST_F", value=1e3),
