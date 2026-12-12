@@ -290,6 +290,7 @@ if(BUILD_TESTING)
       test/test_sim_state_frames.cpp)
     mavros_extras_add_plugin_test(mavros-extras-plugin-guided-target
       test/test_guided_target.cpp)
+    mavros_extras_add_plugin_test(mavros-extras-plugin-esc-status test/test_esc_status.cpp)
   else()
     message(STATUS "mavros test helpers not found, skipping mavros_extras plugin tests")
   endif()

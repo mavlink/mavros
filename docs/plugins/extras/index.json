@@ -473,7 +473,7 @@
       {
         "name": "~/info",
         "type_name": "mavros_msgs::msg::ESCInfo",
-        "line": 47,
+        "line": 49,
         "description": "Publish ESC information from MAVLink ESC_INFO.",
         "qos": {
           "kind": "inline",
@@ -483,7 +483,7 @@
       {
         "name": "~/status",
         "type_name": "mavros_msgs::msg::ESCStatus",
-        "line": 49,
+        "line": 51,
         "description": "Publish ESC status from MAVLink ESC_STATUS.",
         "qos": {
           "kind": "inline",
@@ -502,7 +502,7 @@
         "message_name": "ESC_INFO",
         "msg_id_expr": "mavlink::common::msg::ESC_INFO::MSG_ID",
         "dialect": "common",
-        "line": 76,
+        "line": 78,
         "msg_id": 290
       },
       {
@@ -511,7 +511,7 @@
         "message_name": "ESC_STATUS",
         "msg_id_expr": "mavlink::common::msg::ESC_STATUS::MSG_ID",
         "dialect": "common",
-        "line": 114,
+        "line": 119,
         "msg_id": 291
       }
     ],
