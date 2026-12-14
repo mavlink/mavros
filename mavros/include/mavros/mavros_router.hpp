@@ -51,29 +51,44 @@ namespace router
 {
 
 using id_t = uint32_t;
-using addr_t = uint32_t;
+using addr_t = uint64_t;
 using peer_t = mavconn::PeerId;
+
+constexpr addr_t make_addr(uint32_t sysid, uint8_t compid = 0)
+{
+  return (static_cast<addr_t>(sysid) << 8) | compid;
+}
+
+constexpr uint32_t addr_sysid(addr_t addr)
+{
+  return static_cast<uint32_t>((addr >> 8) & 0xffffffffULL);
+}
+
+constexpr uint8_t addr_compid(addr_t addr)
+{
+  return static_cast<uint8_t>(addr & 0xff);
+}
 
 /**
  * An endpoint may have several peers: clients of a TCP server, remotes of a
- * UDP socket. A remote address (sysid.compid) is remembered together with the
- * peer it was heard from: peer id in the high half of the key, address in the
- * low one. Peer 0 is the endpoint as a whole, so for single-peer endpoints
- * the key is just the address.
+ * UDP socket. A remote address (sysid.compid, 40 bits) is remembered together
+ * with the peer it was heard from: peer id in bits 40..55 of the key, address
+ * in the low 40 bits. Peer 0 is the endpoint as a whole, so for single-peer
+ * endpoints the key is just the address.
  */
 constexpr addr_t remote_key(peer_t peer, addr_t addr)
 {
-  return (static_cast<addr_t>(peer) << 16) | (addr & 0xffff);
+  return (static_cast<addr_t>(peer) << 40) | (addr & 0xffffffffffULL);
 }
 
 constexpr addr_t remote_addr(addr_t key)
 {
-  return key & 0xffff;
+  return key & 0xffffffffffULL;
 }
 
 constexpr peer_t remote_peer(addr_t key)
 {
-  return static_cast<peer_t>(key >> 16);
+  return static_cast<peer_t>(key >> 40);
 }
 
 using mavconn::Framing;
@@ -140,8 +155,13 @@ public:
   // to update, which is the case for nearly every message.
   // The epoch changes whenever an address may have been removed or marked
   // stale, which makes every slot miss once.
+  struct SeenSlot
+  {
+    std::atomic<uint32_t> epoch {0};
+    std::atomic<addr_t> key {0};
+  };
   static constexpr size_t SEEN_SLOTS = 64;
-  std::array<std::atomic<uint64_t>, SEEN_SLOTS> seen_cache {};
+  std::array<SeenSlot, SEEN_SLOTS> seen_cache {};
   std::atomic<uint32_t> seen_epoch {1};
 
   //! Call with remote_addrs_mutex held, after removing or staling addresses.
