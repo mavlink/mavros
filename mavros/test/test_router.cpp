@@ -126,18 +126,23 @@ public:
     rclcpp::shutdown();
   }
 
+  void reset_router_index(Router::SharedPtr router)
+  {
+    router->reset_index();
+  }
+
   void attach_lifetime_endpoint(Router::SharedPtr router, Endpoint::SharedPtr ep)
   {
     router->startup_delay_timer->cancel();
     ep->parent = router.get();
     router->endpoints[1] = ep;
-    router->reset_index();
+    this->reset_router_index(router);
   }
 
   void clear_lifetime_endpoints(Router::SharedPtr router)
   {
     router->endpoints.clear();
-    router->reset_index();
+    this->reset_router_index(router);
   }
 
   Router::SharedPtr create_node()
@@ -171,6 +176,7 @@ public:
     make_and_add_mock_endpoint(1003, "/uas2", LT::uas, {0x0000, 0x0200, 0x02BF});
     make_and_add_mock_endpoint(1004, "mock://gcs1", LT::gcs, {0x0000, 0xFF00, 0xFFBE});
     make_and_add_mock_endpoint(1005, "mock://gcs2", LT::gcs, {0x0000, 0xFF00, 0xFFBD});
+    this->reset_router_index(router);
 
     return router;
   }
@@ -208,7 +214,7 @@ public:
 
   mavlink_message_t convert_message(const mavlink::Message & msg, const addr_t source = 0x0101)
   {
-    mavlink_message_t ret;
+    mavlink_message_t ret = {};
     mavlink::MsgMap map(ret);
     ret.sysid = source >> 8;
     ret.compid = source & 0xFF;
@@ -640,7 +646,7 @@ TEST_F(TestRouter, route_targeted_goes_to_peer)
   auto router = this->create_node_no_endpoints();
   auto & endpoints = get_endpoints(router);
 
-  auto make_ep = [router](id_t id, LT type, std::set<addr_t> remotes) {
+  auto make_ep = [this, router](id_t id, LT type, std::set<addr_t> remotes) {
       auto ep = std::make_shared<MockEndpoint>();
       ep->parent = router.get();
       ep->id = id;
@@ -961,6 +967,7 @@ TEST_F(TestRouter, route_stress_multithreaded_broadcast)
   endpoints[dst2->id] = dst2;
   endpoints[dst3->id] = dst3;
   endpoints[dst4->id] = dst4;
+  this->reset_router_index(router);
 
   auto hb = make_heartbeat();
   auto hbmsg = convert_message(hb, 0x0101);
@@ -1061,6 +1068,68 @@ TEST_F(TestRouter, uas_recv_message)
   VERIFY_EPS();
 }
 #endif
+
+TEST_F(TestRouter, sysid32_low_byte_collision_and_target32_routing)
+{
+  auto router = this->create_node_no_endpoints();
+  auto make_ep = [this, router](id_t id, LT type, std::set<addr_t> remotes) {
+      auto ep = std::make_shared<MockEndpoint>();
+      ep->parent = router.get();
+      ep->id = id;
+      ep->link_type = type;
+      ep->url = "mock://ep" + std::to_string(id);
+      ep->remote_addrs = std::move(remotes);
+      this->get_endpoints(router)[id] = ep;
+      testing::Mock::AllowLeak(&(*ep));
+      return ep;
+    };
+
+  constexpr uint32_t sys_a = 0x00000101U;
+  constexpr uint32_t sys_b = 0x00000201U;
+  auto fcu_a = make_ep(1000, LT::fcu, {0x0000});
+  auto fcu_b = make_ep(1001, LT::fcu, {0x0000});
+  auto gcs = make_ep(1002, LT::gcs, {0x0000, make_addr(0xFF, 0), make_addr(0xFF, 0xBE)});
+
+  auto hb_a = convert_message(make_heartbeat(), make_addr(sys_a, 1));
+  auto hb_b = convert_message(make_heartbeat(), make_addr(sys_b, 1));
+  hb_a.sysid = sys_a;
+  hb_b.sysid = sys_b;
+
+  auto fr = Framing::ok;
+  EXPECT_CALL(*gcs, send_message(_, fr, _, _)).Times(4);
+  EXPECT_CALL(*fcu_a, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*fcu_b, send_message(_, fr, _, _)).Times(0);
+
+  fcu_a->Endpoint::recv_message(&hb_a, fr, 0);
+  fcu_b->Endpoint::recv_message(&hb_b, fr, 0);
+  fcu_a->Endpoint::recv_message(&hb_a, fr, 0);
+  fcu_b->Endpoint::recv_message(&hb_b, fr, 0);
+
+  EXPECT_EQ(1U, fcu_a->remote_addrs.count(make_addr(sys_a, 1)));
+  EXPECT_EQ(0U, fcu_a->remote_addrs.count(make_addr(sys_b, 1)));
+  EXPECT_EQ(1U, fcu_b->remote_addrs.count(make_addr(sys_b, 1)));
+  EXPECT_EQ(0U, fcu_b->remote_addrs.count(make_addr(sys_a, 1)));
+
+  testing::Mock::VerifyAndClearExpectations(gcs.get());
+  testing::Mock::VerifyAndClearExpectations(fcu_a.get());
+  testing::Mock::VerifyAndClearExpectations(fcu_b.get());
+
+  auto ping = mavlink::common::msg::PING();
+  ping.target_system = static_cast<uint8_t>(sys_b & 0xff);
+  ping.target_component = 1;
+  ping.seq = 42;
+  ping.time_usec = 1000ULL;
+
+  auto pmsg = convert_message(ping, make_addr(0xFF, 0xBE));
+  pmsg.incompat_flags |= MAVLINK_IFLAG_TARGET32;
+  pmsg.target_sysid = sys_b;
+
+  EXPECT_CALL(*fcu_a, send_message(_, fr, _, _)).Times(0);
+  EXPECT_CALL(*fcu_b, send_message(_, fr, _, _)).Times(1);
+  EXPECT_CALL(*gcs, send_message(_, fr, _, _)).Times(0);
+
+  router->route_message(gcs, &pmsg, fr);
+}
 
 }  // namespace router
 }  // namespace mavros
