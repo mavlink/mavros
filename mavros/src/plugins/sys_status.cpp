@@ -33,6 +33,7 @@
 
 #include "mavros_msgs/msg/state.hpp"
 #include "mavros_msgs/msg/sys_status.hpp"
+#include "mavros_msgs/msg/battery_status.hpp"
 #include "mavros_msgs/msg/estimator_status.hpp"
 #include "mavros_msgs/msg/extended_state.hpp"
 #include "mavros_msgs/srv/stream_rate.hpp"
@@ -662,6 +663,9 @@ public:
       "estimator_status", state_qos, mavros::NonIntraProcessPublisherOptions());
     //! Publish battery state (BATTERY_STATUS).
     batt_pub = node->create_publisher<BatteryMsg>("battery", sensor_qos);
+    //! Publish the complete MAVLink BATTERY_STATUS message.
+    battery_status_pub = node->create_publisher<mavros_msgs::msg::BatteryStatus>(
+      "battery_status", sensor_qos);
 
     //! Publish status text received from the FCU (STATUSTEXT).
     statustext_pub = node->create_publisher<mavros_msgs::msg::StatusText>(
@@ -757,6 +761,7 @@ private:
   rclcpp::Publisher<mavros_msgs::msg::SysStatus>::SharedPtr sys_status_pub;
   rclcpp::Publisher<mavros_msgs::msg::EstimatorStatus>::SharedPtr estimator_status_pub;
   rclcpp::Publisher<BatteryMsg>::SharedPtr batt_pub;
+  rclcpp::Publisher<mavros_msgs::msg::BatteryStatus>::SharedPtr battery_status_pub;
 
   rclcpp::Publisher<mavros_msgs::msg::StatusText>::SharedPtr statustext_pub;
   rclcpp::Subscription<mavros_msgs::msg::StatusText>::SharedPtr statustext_sub;
@@ -1251,8 +1256,29 @@ private:
     // PX4.
     using BT = mavlink::common::MAV_BATTERY_TYPE;
 
+    auto battery_status = mavros_msgs::msg::BatteryStatus();
+    battery_status.header.stamp = node->now();
+    battery_status.id = bs.id;
+    battery_status.battery_function = bs.battery_function;
+    battery_status.type = bs.type;
+
+    battery_status.temperature = bs.temperature;
+    battery_status.voltages = bs.voltages;
+    battery_status.current_battery = bs.current_battery;
+    battery_status.current_consumed = bs.current_consumed;
+    battery_status.energy_consumed = bs.energy_consumed;
+    battery_status.battery_remaining = bs.battery_remaining;
+
+    battery_status.time_remaining = bs.time_remaining;
+    battery_status.charge_state = bs.charge_state;
+    battery_status.voltages_ext = bs.voltages_ext;
+    battery_status.mode = bs.mode;
+    battery_status.fault_bitmask = bs.fault_bitmask;
+
+    battery_status_pub->publish(battery_status);
+
     auto batt_msg = BatteryMsg();
-    batt_msg.header.stamp = node->now();
+    batt_msg.header.stamp = battery_status.header.stamp;
     batt_msg.voltage = battery_voltage;
     batt_msg.current = (bs.current_battery == -1) ? NAN : -(bs.current_battery / 100.0f);
     batt_msg.charge = NAN;
