@@ -36,6 +36,7 @@ set(msg_files
   msg/ActuatorControl.msg
   msg/Altitude.msg
   msg/AttitudeTarget.msg
+  msg/BatteryStatus.msg
   msg/CamIMUStamp.msg
   msg/CameraImageCaptured.msg
   msg/CellularStatus.msg
@@ -115,7 +116,7 @@ set(msg_files
   msg/WaypointList.msg
   msg/WaypointReached.msg
   msg/WheelOdomStamped.msg
-  # [[[end]]] (sum: yeWJwCjkh4)
+  # [[[end]]] (sum: 5APXSwSMMR)
 )
 
 set(srv_files
