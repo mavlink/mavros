@@ -172,7 +172,7 @@ private:
 
     ros_msg.header = uas->synchronized_header(
       frame_id,
-      mav_msg.time_last_baseline_ms * 1000);
+      mav_msg.time_last_baseline_ms);
 
     ros_msg.rtk_receiver_id = mav_msg.rtk_receiver_id;
     ros_msg.wn = mav_msg.wn;
