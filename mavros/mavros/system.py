@@ -11,6 +11,7 @@ import threading
 import typing
 
 import rclpy
+import rclpy.qos
 from mavros_msgs.msg import EstimatorStatus, ExtendedState, State, StatusText
 from mavros_msgs.srv import MessageInterval, SetMode, StreamRate, VehicleInfoGet
 from sensor_msgs.msg import BatteryState
@@ -89,5 +90,13 @@ class SystemPlugin(PluginModule):
             if msg.connected:
                 connected.set()
 
-        self.subscribe_state(handler)
+        # Volatile subscription skips the retained history, so a state saved
+        # before disconnect cannot report the FCU as connected.
+        self.subscribe_state(
+            handler,
+            qos_profile=rclpy.qos.QoSProfile(
+                depth=STATE_QOS.depth,
+                durability=rclpy.qos.QoSDurabilityPolicy.VOLATILE,
+            ),
+        )
         return connected.wait(timeout)
