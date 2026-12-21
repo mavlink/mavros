@@ -109,7 +109,23 @@ TEST_F(BatteryUnknownTest, sys_status_unknown_current_and_percentage_are_nan)
 
   EXPECT_TRUE(std::isnan(b.current));
   EXPECT_TRUE(std::isnan(b.percentage));
+  EXPECT_TRUE(std::isnan(b.temperature));
   EXPECT_FLOAT_EQ(b.voltage, 12.0f);
+}
+
+TEST_F(BatteryUnknownTest, battery_temperature_is_celsius_or_nan)
+{
+  auto status = battery_status(0, 500, 80);
+  status.voltages[0] = 12000;
+  status.temperature = -525;
+  inject(status);
+  ASSERT_TRUE(battery->wait_for(1));
+  EXPECT_FLOAT_EQ(battery->snapshot().back().temperature, -5.25f);
+
+  status.temperature = INT16_MAX;
+  inject(status);
+  ASSERT_TRUE(battery->wait_for(2));
+  EXPECT_TRUE(std::isnan(battery->snapshot().back().temperature));
 }
 
 // Battery 0 with no valid cell voltage falls back to the SYS_STATUS voltage.

@@ -1131,6 +1131,7 @@ private:
     auto batt_msg = BatteryMsg();
     batt_msg.header.stamp = node->now();
     batt_msg.voltage = volt;
+    batt_msg.temperature = NAN;
     batt_msg.current = diag_curr;
     batt_msg.charge = NAN;
     batt_msg.capacity = NAN;
@@ -1254,6 +1255,7 @@ private:
     auto batt_msg = BatteryMsg();
     batt_msg.header.stamp = node->now();
     batt_msg.voltage = battery_voltage;
+    batt_msg.temperature = (bs.temperature == INT16_MAX) ? NAN : bs.temperature / 100.0f;
     batt_msg.current = (bs.current_battery == -1) ? NAN : -(bs.current_battery / 100.0f);
     batt_msg.charge = NAN;
     batt_msg.capacity = NAN;
