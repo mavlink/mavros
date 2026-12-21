@@ -996,16 +996,16 @@ wheels = [
 
 [[package]]
 name = "markdown-exec"
-version = "1.14.0"
+version = "1.14.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "markupsafe" },
     { name = "pymdown-extensions", version = "12.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5'" },
     { name = "pymdown-extensions", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/77/51/720b357b8ca2c037feb72db73fff461d211589ce16ca44d0c18ddcefb295/markdown_exec-1.14.0.tar.gz", hash = "sha256:7248ece93373078e691132d0c82b9fd7d056c4e849401ba9910b1df978758693", size = 88309, upload-time = "2026-11-19T17:02:32.654Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bb/8c/7e7414386b6c29efe86a74da5465bf947a965c75e3eb5ee55e2a67ceace7/markdown_exec-1.14.1.tar.gz", hash = "sha256:72fe4f689dd353edebb620d8bbd57089cb511e7a0595bea36920a9647f8aa55e", size = 90300, upload-time = "2026-12-08T14:54:12.714Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/af/93/a7c989c50d8536d082ee854cfb7e5670c5716fc5314a1e526039f79c6bdf/markdown_exec-1.14.0-py3-none-any.whl", hash = "sha256:f3b297b031d6be9bef001de8e1801c4a992957b9e17bdc2db534a4ba0b54625a", size = 58076, upload-time = "2026-11-19T17:02:31.426Z" },
+    { url = "https://files.pythonhosted.org/packages/68/af/3513528f7f731e3f731580d8b6668d67c76d4f4eefee532711bd044e5fd0/markdown_exec-1.14.1-py3-none-any.whl", hash = "sha256:e89dd66086bb2156d10185b43c59a8017c8913c3a7b30498735c69092a6892f4", size = 58233, upload-time = "2026-12-08T14:54:11.635Z" },
 ]
 
 [[package]]
