@@ -78,5 +78,5 @@ class LocalPositionPlugin(PluginModule):
         self, callback: SubscriptionCallable, qos_profile=SENSOR_QOS
     ) -> rclpy.node.Subscription:
         return self.create_subscription(
-            Odometry, ("local_position", "local"), callback, qos_profile
+            Odometry, ("local_position", "odom"), callback, qos_profile
         )
