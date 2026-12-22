@@ -454,7 +454,7 @@ void MissionBase::timeout_cb()
         mission_request(wp_cur_id);
         break;
       case WP::RXWPINT:
-        mission_request(wp_cur_id);
+        mission_request_int(wp_cur_id);
         break;
       case WP::TXLIST:
         mission_count(wp_count);
