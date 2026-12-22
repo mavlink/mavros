@@ -386,7 +386,7 @@ private:
 
     uas->send_message(cmd);
 
-    mount_diag.set_setpoint(req->roll * 0.01f, req->pitch * 0.01f, req->yaw * 0.01f, req->mode);
+    mount_diag.set_setpoint(req->roll, req->pitch, req->yaw, req->mode);
   }
 
   void mount_configure_cb(
