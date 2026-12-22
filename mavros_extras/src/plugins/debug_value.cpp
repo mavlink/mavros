@@ -332,6 +332,7 @@ private:
 
           debug.time_usec = get_time_usec(req->header.stamp);
           mavlink::set_string(debug.name, req->name);
+          debug.array_id = req->array_id;
           std::copy_n(
             req->data.begin(), std::min(req->data.size(), debug.data.size()),
             std::begin(debug.data));
