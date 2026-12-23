@@ -131,7 +131,7 @@ public:
 
     // --Not successfully validated--
     // also note that the message is the same as pitchyaw and will likely change
-    //! Set gimbal manager manual control (GIMBAL_MANAGER_SET_PITCHYAW).
+    //! Set gimbal manager manual control (GIMBAL_MANAGER_SET_MANUAL_CONTROL).
     set_manager_manual_control_sub =
       node->create_subscription<mavros_msgs::msg::GimbalManagerSetPitchyaw>(
       "~/manager/set_manual_control", 10, std::bind(
@@ -516,13 +516,13 @@ private:
    * @brief Send manual control commands to gimbal manager
    *
    * Message specification: https://mavlink.io/en/messages/common.html#GIMBAL_MANAGER_SET_MANUAL_CONTROL
-   * Note that message contents is identical to that of pitchyaw, so the message type is re-used here
+   * Note that message fields match pitchyaw, but the message id and units differ
    * @param req	- received GimbalControl msg
    */
   void manager_set_manual_control_cb(
     const mavros_msgs::msg::GimbalManagerSetPitchyaw::ConstSharedPtr req)
   {
-    mavlink::common::msg::GIMBAL_MANAGER_SET_PITCHYAW msg {};
+    mavlink::common::msg::GIMBAL_MANAGER_SET_MANUAL_CONTROL msg {};
     uas->msg_set_target(msg);
     msg.target_system = req->target_system;
     msg.target_component = req->target_component;
