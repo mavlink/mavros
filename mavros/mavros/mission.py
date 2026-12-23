@@ -224,9 +224,7 @@ class WaypointPlugin(MissionPluginBase):
 
     @cached_property
     def cli_set_current(self) -> rclpy.node.Client:
-        return self._node.create_client(
-            WaypointSetCurrent, (self._plugin_ns, "set_current")
-        )
+        return self.create_client(WaypointSetCurrent, (self._plugin_ns, "set_current"))
 
 
 class GeofencePlugin(MissionPluginBase):
