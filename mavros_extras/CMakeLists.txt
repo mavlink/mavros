@@ -295,6 +295,8 @@ if(BUILD_TESTING)
       test/test_mount_control.cpp)
     mavros_extras_add_plugin_test(mavros-extras-plugin-debug-value
       test/test_debug_value.cpp)
+    mavros_extras_add_plugin_test(mavros-extras-plugin-gimbal-control
+      test/test_gimbal_control.cpp)
   else()
     message(STATUS "mavros test helpers not found, skipping mavros_extras plugin tests")
   endif()
