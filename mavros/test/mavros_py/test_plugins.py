@@ -73,9 +73,6 @@ SERVICES = {
     ("ftp", "cli_reset"): (std_srvs.srv.Empty, "ftp/reset"),
 }
 
-#: Fixed in #2449: a tuple goes to rclpy in place of the service name
-XFAIL = {("waypoint", "cli_set_current")}
-
 
 def members(kind):
     """List (plugin, attribute) of all cached properties, or of all subscribe methods."""
@@ -89,14 +86,7 @@ def members(kind):
 
 
 def params(keys):
-    return [
-        pytest.param(
-            *key,
-            id=".".join(key),
-            marks=[pytest.mark.xfail(reason="#2449")] if key in XFAIL else [],
-        )
-        for key in sorted(keys)
-    ]
+    return [pytest.param(*key, id=".".join(key)) for key in sorted(keys)]
 
 
 @pytest.mark.parametrize("plugin, name", params(SERVICES))

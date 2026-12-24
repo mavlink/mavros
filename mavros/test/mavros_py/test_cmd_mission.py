@@ -20,12 +20,6 @@ from .conftest import TESTDATA
 
 ACCESSORS = ("waypoint", "geofence", "rallypoint")
 
-# cmd/mission.py calls fault_echo() without ctx in these places
-FAULT_ECHO_WITHOUT_CTX = pytest.mark.xfail(
-    raises=AttributeError,
-    reason="fault_echo() is called without ctx, see #2449",
-)
-
 
 @pytest.fixture(autouse=True)
 def with_prettytable(monkeypatch):
@@ -146,7 +140,6 @@ def test_setcur(mav):
     cli.call.assert_called_once_with(WaypointSetCurrent.Request(wp_seq=7))
 
 
-@FAULT_ECHO_WITHOUT_CTX
 def test_setcur_failed(mav):
     cli = mav.client.waypoint.cli_set_current
     cli.call.return_value = WaypointSetCurrent.Response(success=False)
@@ -286,7 +279,6 @@ def test_load_preserve_home_without_home(mav, mission):
     assert pushed(mav).waypoints == mission
 
 
-@FAULT_ECHO_WITHOUT_CTX
 def test_load_preserve_home_times_out(mav, mission, no_wait):
     no_wait(mission_module)
 
@@ -297,7 +289,6 @@ def test_load_preserve_home_times_out(mav, mission, no_wait):
     assert called(mav, "cli_push") == []
 
 
-@FAULT_ECHO_WITHOUT_CTX
 def test_load_failed(mav, mission):
     answer(mav, "cli_push", WaypointPush.Response(success=False))
 
