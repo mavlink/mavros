@@ -292,7 +292,7 @@ def load(
         ret = accessor.cli_push.call(req)
 
         if not ret.success:
-            fault_echo("Request failed. Check mavros logs")
+            fault_echo(ctx, "Request failed. Check mavros logs")
 
         client.verbose_echo(
             f"{fmt_accessor(accessor)}(s) transferred: {ret.wp_transfered}"
@@ -330,7 +330,7 @@ def load(
     if preserve_home:
         client.waypoint.subscribe_points(fix_wp0)
         if not done_evt.wait(30.0):
-            fault_echo("Something went wrong. Topic timed out.")
+            fault_echo(ctx, "Something went wrong. Topic timed out.")
 
     call_push(
         accessor=client.waypoint,
@@ -448,6 +448,6 @@ def setcur(ctx, client, seq):
     ret = client.waypoint.cli_set_current.call(req)
 
     if not ret.success:
-        fault_echo("Request failed, Check mavros logs")
+        fault_echo(ctx, "Request failed. Check mavros logs")
 
     client.verbose_echo("Set current done.")
