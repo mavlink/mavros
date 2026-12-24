@@ -349,4 +349,7 @@ class ParamDict(dict):
             self[key] = ParamDict.NoSet(value)
 
     def _event_handler(self, msg: ParamEvent):
-        self[msg.param_id] = parameter_from_parameter_value(msg.param_id, msg.value)
+        # the value comes from the FCU: it is not to be sent back
+        self[msg.param_id] = ParamDict.NoSet(
+            parameter_from_parameter_value(msg.param_id, msg.value)
+        )
