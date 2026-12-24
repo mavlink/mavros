@@ -124,7 +124,7 @@ def cat(ctx, client, path):
         download,
         src=path,
         dest=click.open_file("-", "wb"),
-        progressbar=True,
+        progressbar=False,  # it would go to stdout too
         verify=False,
     )
 
@@ -192,11 +192,12 @@ def download(ctx, client, src, dest, progressbar, verify):
         # if file argument is not set, use $PWD/basename
         dest = click.open_file(pathlib.Path(src.name).name, "wb")
 
-    client.verbose_echo(f"Downloading from {src} to {dest.name}", err=True)
+    dest_name = getattr(dest, "name", "-")
+    client.verbose_echo(f"Downloading from {src} to {dest_name}", err=True)
 
     with (
         dest as to_fd,
-        click.ftp.open(src, "r") as from_fd,
+        client.ftp.open(str(src), "r") as from_fd,
         ProgressBar(not progressbar, "Downloading:", from_fd.size) as bar,
     ):
         while True:
@@ -209,10 +210,12 @@ def download(ctx, client, src, dest, progressbar, verify):
             bar.update(from_fd.tell())
 
     if verify:
-        click.verbose_echo("Verifying...", err=True)
-        remote_crc = click.ftp.checksum(str(src))
+        client.verbose_echo("Verifying...", err=True)
+        remote_crc = client.ftp.checksum(str(src))
         if local_crc != remote_crc:
-            fault_echo(f"Verification failed: 0x{local_crc:08x} != 0x{remote_crc:08x}")
+            fault_echo(
+                ctx, f"Verification failed: 0x{local_crc:08x} != 0x{remote_crc:08x}"
+            )
 
 
 @ftp.command()
@@ -263,7 +266,9 @@ def upload(ctx, client, src, dest, progressbar, verify, overwrite):
         client.verbose_echo("Verifying...", err=True)
         remote_crc = client.ftp.checksum(str(dest))
         if local_crc != remote_crc:
-            fault_echo(f"Verification failed: 0x{local_crc:08x} != 0x{remote_crc:08x}")
+            fault_echo(
+                ctx, f"Verification failed: 0x{local_crc:08x} != 0x{remote_crc:08x}"
+            )
 
 
 @ftp.command()

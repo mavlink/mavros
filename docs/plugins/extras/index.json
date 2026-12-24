@@ -356,7 +356,7 @@
         "message_name": "DEBUG_FLOAT_ARRAY",
         "msg_id_expr": "mavlink::common::msg::DEBUG_FLOAT_ARRAY::MSG_ID",
         "dialect": "common",
-        "line": 339,
+        "line": 340,
         "msg_id": 350
       },
       {
@@ -374,7 +374,7 @@
         "message_name": "NAMED_VALUE_FLOAT",
         "msg_id_expr": "mavlink::common::msg::NAMED_VALUE_FLOAT::MSG_ID",
         "dialect": "common",
-        "line": 349,
+        "line": 350,
         "msg_id": 251
       },
       {
@@ -383,7 +383,7 @@
         "message_name": "NAMED_VALUE_INT",
         "msg_id_expr": "mavlink::common::msg::NAMED_VALUE_INT::MSG_ID",
         "dialect": "common",
-        "line": 359,
+        "line": 360,
         "msg_id": 252
       }
     ]
@@ -878,7 +878,7 @@
         "name": "~/manager/set_manual_control",
         "type_name": "mavros_msgs::msg::GimbalManagerSetPitchyaw",
         "line": 136,
-        "description": "--Not successfully validated-- also note that the message is the same as pitchyaw and will likely change Set gimbal manager manual control (GIMBAL_MANAGER_SET_PITCHYAW).",
+        "description": "--Not successfully validated-- also note that the message is the same as pitchyaw and will likely change Set gimbal manager manual control (GIMBAL_MANAGER_SET_MANUAL_CONTROL).",
         "qos": {
           "kind": "inline",
           "config": "QoS(10)"
@@ -1024,6 +1024,15 @@
         "dialect": "common",
         "line": 512,
         "msg_id": 287
+      },
+      {
+        "argument": "msg",
+        "message_type": "mavlink::common::msg::GIMBAL_MANAGER_SET_MANUAL_CONTROL",
+        "message_name": "GIMBAL_MANAGER_SET_MANUAL_CONTROL",
+        "msg_id_expr": "mavlink::common::msg::GIMBAL_MANAGER_SET_MANUAL_CONTROL::MSG_ID",
+        "dialect": "common",
+        "line": 536,
+        "msg_id": 288
       }
     ]
   },

@@ -110,7 +110,7 @@ def dump(client, file_format, force, file_):
     values = client.param.values
 
     if force:
-        client.param.call_pull(force=True)
+        client.param.call_pull(force_pull=True)
 
     client.verbose_echo(f"Parameters received: {len(values)}")
 

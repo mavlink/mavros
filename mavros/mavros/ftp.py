@@ -69,7 +69,7 @@ class FTPFile:
         elif mode == "cw":
             m = FileOpen.Request.MODE_CREATE
         else:
-            raise ValueError("Unknown open mode: {}".format(m))
+            raise ValueError("Unknown open mode: {}".format(mode))
 
         req = FileOpen.Request(
             file_path=path,

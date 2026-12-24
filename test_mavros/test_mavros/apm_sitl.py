@@ -61,7 +61,7 @@ VEHICLES = {
         binary=Pinned(
             name='arducopter',
             url=f'{_FIRMWARE}/Copter/stable-4.7.3/SITL_x86_64_linux_gnu/arducopter',
-            sha256='0cab7ddc9e9f1ef7f7c88138fcf925824fb952eb15e4f69cd6c8ef9210e25bf0',
+            sha256='37e8502e9dd7ed19f4e825c37e2992f4128d41f1cc92837c1dc07a172b62cb1e',
             executable=True,
         ),
         defaults=Pinned(
@@ -181,7 +181,8 @@ def running(vehicle: str = 'copter', *, log=None, **kwargs):
     Run the simulator for the time of the block.
 
     It runs in a new empty directory, where it keeps its parameter storage
-    and logs, so every run starts from the default parameters.
+    and logs, so every run starts from the default parameters. The directory
+    is `workdir` of the yielded process; it is also what MAVLink FTP serves.
     """
     cmd = command(vehicle, **kwargs)
     with tempfile.TemporaryDirectory(prefix='apm_sitl.') as workdir:
@@ -193,6 +194,7 @@ def running(vehicle: str = 'copter', *, log=None, **kwargs):
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+        proc.workdir = pathlib.Path(workdir)
         try:
             yield proc
         finally:

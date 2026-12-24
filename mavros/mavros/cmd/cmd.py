@@ -287,15 +287,11 @@ def land_cur(ctx, client, yaw, altitude):
 
 @cmd.command()
 @click.option(
-    "-e",
-    "--enable",
+    "-e/-d",
+    "--enable/--disable",
     "trigger_enable",
-    flag_value=True,
     default=True,
-    help="Enable camera trigger",
-)
-@click.option(
-    "-d", "--disable", "trigger_enable", flag_value=False, help="Disable camera trigger"
+    help="Enable or disable camera trigger",
 )
 @click.option(
     "-r", "--sequence-reset", is_flag=True, default=False, help="Reset trigger sequence"
