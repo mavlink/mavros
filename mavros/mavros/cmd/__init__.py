@@ -16,6 +16,7 @@ import rclpy
 
 from .. import Client
 from ..base import DEFAULT_NAMESPACE
+from .utils import AliasedGroup
 
 
 class CliClient:
@@ -68,7 +69,7 @@ def print_version(ctx, param_, value):
     ctx.exit()
 
 
-@click.group()
+@click.group(cls=AliasedGroup)
 @click.option(
     "--node-name",
     type=str,

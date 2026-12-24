@@ -47,6 +47,8 @@ Tests
   - asks for telemetry streams,
   - pulls all parameters,
   - uploads a mission and reads it back,
+  - lists, reads, writes, renames and removes files by MAVLink FTP, also with
+    `mav ftp`, and reads the packed parameters file,
   - arms in GUIDED, takes off to 10 m and lands.
 
 It needs the network for the first download, so it is skipped unless asked for:
