@@ -181,7 +181,8 @@ def running(vehicle: str = 'copter', *, log=None, **kwargs):
     Run the simulator for the time of the block.
 
     It runs in a new empty directory, where it keeps its parameter storage
-    and logs, so every run starts from the default parameters.
+    and logs, so every run starts from the default parameters. The directory
+    is `workdir` of the yielded process; it is also what MAVLink FTP serves.
     """
     cmd = command(vehicle, **kwargs)
     with tempfile.TemporaryDirectory(prefix='apm_sitl.') as workdir:
@@ -193,6 +194,7 @@ def running(vehicle: str = 'copter', *, log=None, **kwargs):
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+        proc.workdir = pathlib.Path(workdir)
         try:
             yield proc
         finally:
