@@ -35,8 +35,9 @@ find_package(mavlink REQUIRED)
 include(em_expand)
 
 include_directories(
-  include
+  # before include: older versions copied mavlink_dialect.hpp there
   ${CMAKE_CURRENT_BINARY_DIR}/generated/include
+  include
   ${ASIO_INCLUDE_DIRS}
   ${mavlink_INCLUDE_DIRS}
   ${console_bridge_INCLUDE_DIRS}
@@ -79,12 +80,6 @@ em_expand(${CMAKE_CURRENT_SOURCE_DIR}/mavlink.context.py.in
   ${CMAKE_CURRENT_BINARY_DIR}/generated/mavlink.context.py
   ${CMAKE_CURRENT_SOURCE_DIR}/src/mavlink_helpers.cpp.em
   ${CMAKE_CURRENT_BINARY_DIR}/generated/src/mavlink_helpers.cpp)
-
-message(STATUS "Copy mavlink_dialect.hpp to source tree")
-file(
-  COPY ${CMAKE_CURRENT_BINARY_DIR}/generated/include/mavconn/mavlink_dialect.hpp
-  DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/include/mavconn/
-)
 
 install(TARGETS mavconn
   ARCHIVE DESTINATION lib
