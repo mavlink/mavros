@@ -19,6 +19,83 @@ except ImportError:
     common_dialect = None
 
 
+class AliasedGroup(click.Group):
+    """
+    Group of commands that may have aliases.
+
+    An alias is another name of the command, the command itself is listed once:
+
+        @group.command("mv", aliases=["rename"])
+
+    Groups made by ``@group.group()`` support aliases too.
+    """
+
+    group_class = type
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.aliases: typing.Dict[str, str] = {}
+
+    def add_aliases(self, name: str, aliases: typing.Iterable[str]):
+        """Give more names to the command that is known as name."""
+        if name not in self.commands:
+            raise ValueError(f"No such command: {name}")
+
+        for alias in aliases:
+            if alias in self.commands or self.aliases.get(alias, name) != name:
+                raise ValueError(f"Alias is already used: {alias}")
+
+            self.aliases[alias] = name
+
+    def _with_aliases(self, result, aliases: typing.Iterable[str]):
+        # no aliases: also covers the form without parentheses, @group.command
+        if not aliases:
+            return result
+
+        def decorator(f):
+            cmd = result(f)
+            self.add_aliases(cmd.name, aliases)
+            return cmd
+
+        return decorator
+
+    def command(self, *args, aliases: typing.Iterable[str] = (), **kwargs):
+        return self._with_aliases(super().command(*args, **kwargs), aliases)
+
+    def group(self, *args, aliases: typing.Iterable[str] = (), **kwargs):
+        return self._with_aliases(super().group(*args, **kwargs), aliases)
+
+    def get_command(self, ctx, cmd_name):
+        return super().get_command(ctx, self.aliases.get(cmd_name, cmd_name))
+
+    def resolve_command(self, ctx, args):
+        # usage and error messages name the command, not the alias
+        cmd_name, cmd, args = super().resolve_command(ctx, args)
+        return self.aliases.get(cmd_name, cmd_name), cmd, args
+
+    def format_commands(self, ctx, formatter):
+        rows = []
+        for name in self.list_commands(ctx):
+            cmd = self.get_command(ctx, name)
+            if cmd is None or cmd.hidden:
+                continue
+
+            aliases = sorted(a for a, n in self.aliases.items() if n == name)
+            if aliases:
+                name = f"{name} ({', '.join(aliases)})"
+
+            rows.append((name, cmd))
+
+        if not rows:
+            return
+
+        limit = formatter.width - 6 - max(len(name) for name, _ in rows)
+        with formatter.section("Commands"):
+            formatter.write_dl(
+                [(name, cmd.get_short_help_str(limit)) for name, cmd in rows]
+            )
+
+
 def fault_echo(ctx, *args, **kwargs):
     kwargs["err"] = True
     click.echo(*args, **kwargs)
