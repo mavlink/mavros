@@ -177,7 +177,9 @@ mavros and images from any source. **REMOVED IN 0.18**
 
 Converts information published on mavros topics into
 [markers](http://wiki.ros.org/rviz/DisplayTypes/Marker) for
-visualization in RVIZ. ![width="720px"](doc/copter_visualization.png)
+visualization in RVIZ.
+
+![copter_visualization in RVIZ](doc/copter_visualization.png)
 
 #### Subscribed Topics
 
@@ -217,7 +219,7 @@ visualization in RVIZ. ![width="720px"](doc/copter_visualization.png)
 
 ## Utility commands
 
-All utilities provides <util> \--help and <util> <command> \--help
+All utilities provides `<util> --help` and `<util> <command> --help`
 information.
 
 ### mavteleop
