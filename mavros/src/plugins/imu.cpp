@@ -426,9 +426,9 @@ private:
     mavlink::common::msg::ATTITUDE_QUATERNION & att_q,
     plugin::filter::SystemAndOk filter [[maybe_unused]])
   {
-    RCLCPP_INFO_EXPRESSION(
-      get_logger(), !has_att_quat.exchange(
-        true), "IMU: Attitude quaternion IMU detected!");
+    if (!has_att_quat.exchange(true)) {
+      RCLCPP_INFO(get_logger(), "IMU: Attitude quaternion IMU detected!");
+    }
 
     /** Orientation on the NED-aicraft frame:
      *  @snippet src/plugins/imu.cpp ned_aircraft_orient2
@@ -513,9 +513,9 @@ private:
     const mavlink::mavlink_message_t * msg [[maybe_unused]],
     mavlink::common::msg::HIGHRES_IMU & imu_hr, plugin::filter::SystemAndOk filter [[maybe_unused]])
   {
-    RCLCPP_INFO_EXPRESSION(
-      get_logger(), !has_hr_imu.exchange(
-        true), "IMU: High resolution IMU detected!");
+    if (!has_hr_imu.exchange(true)) {
+      RCLCPP_INFO(get_logger(), "IMU: High resolution IMU detected!");
+    }
 
     auto header = uas->synchronized_header(frame_id, imu_hr.time_usec);
     /** @todo Make more paranoic check of HIGHRES_IMU.fields_updated
@@ -605,7 +605,9 @@ private:
     const mavlink::mavlink_message_t * msg [[maybe_unused]],
     mavlink::common::msg::RAW_IMU & imu_raw, plugin::filter::SystemAndOk filter [[maybe_unused]])
   {
-    RCLCPP_INFO_EXPRESSION(get_logger(), !has_raw_imu.exchange(true), "IMU: Raw IMU message used.");
+    if (!has_raw_imu.exchange(true)) {
+      RCLCPP_INFO(get_logger(), "IMU: Raw IMU message used.");
+    }
 
     if (has_hr_imu || has_scaled_imu) {
       return;
@@ -668,9 +670,9 @@ private:
       return;
     }
 
-    RCLCPP_INFO_EXPRESSION(
-      get_logger(), !has_scaled_imu.exchange(
-        true), "IMU: Scaled IMU message used.");
+    if (!has_scaled_imu.exchange(true)) {
+      RCLCPP_INFO(get_logger(), "IMU: Scaled IMU message used.");
+    }
 
     auto header = uas->synchronized_header(frame_id, imu_raw.time_boot_ms);
 
