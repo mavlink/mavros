@@ -197,3 +197,30 @@ def test_ParamFile_save(file_class, expected_output):
     pf.save(out)
 
     assert expected_output == out.getvalue()
+    assert pf.skipped == []
+
+
+@pytest.mark.parametrize(
+    "file_class", [MavProxyParam, MissionPlannerParam, QGroundControlParam]
+)
+def test_ParamFile_save_skips_not_numbers(file_class):
+    # values of the extended parameter protocol
+    pf = file_class()
+    pf.parameters = {
+        "TEXT": Parameter("TEXT", value="some, text"),
+        **SAVE_PARAMS,
+        "BYTES": Parameter("BYTES", value=[b"\x01", b"\x02"]),
+    }
+
+    out = io.StringIO()
+    pf.save(out)
+    assert pf.skipped == ["TEXT", "BYTES"]
+
+    out.seek(0)
+    loaded = file_class().load(out).parameters
+    assert {k: p.value for k, p in loaded.items()} == {"TEST_I": 100, "TEST_F": 1e3}
+
+    # the list is of the last save
+    pf.parameters = SAVE_PARAMS
+    pf.save(io.StringIO())
+    assert pf.skipped == []

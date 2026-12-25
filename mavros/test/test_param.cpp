@@ -20,11 +20,14 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <future>
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include "test_plugin_helpers.hpp"
 #include "../src/plugins/param.cpp"  // NOLINT(build/include)
@@ -32,7 +35,14 @@
 using namespace std::chrono_literals;  // NOLINT
 
 using mavros::utils::enum_value;
+using mavlink::common::MAV_PARAM_EXT_TYPE;
 using mavlink::common::MAV_PARAM_TYPE;
+using mavlink::common::PARAM_ACK;
+using mavlink::common::msg::PARAM_EXT_ACK;
+using mavlink::common::msg::PARAM_EXT_REQUEST_LIST;
+using mavlink::common::msg::PARAM_EXT_REQUEST_READ;
+using mavlink::common::msg::PARAM_EXT_SET;
+using mavlink::common::msg::PARAM_EXT_VALUE;
 using mavlink::common::msg::PARAM_REQUEST_LIST;
 using mavlink::common::msg::PARAM_REQUEST_READ;
 using mavlink::common::msg::PARAM_SET;
@@ -60,6 +70,24 @@ float union_float_from_int(int type, int64_t v)
     default: uv.param_float = static_cast<float>(v); break;
   }
   return uv.param_float;
+}
+
+using ExtValue = mavros::std_plugins::Parameter::ExtValue;
+
+// Encode a number as PARAM_EXT does: bytewise from the start of the field.
+template<typename T>
+ExtValue ext_bytes(T v)
+{
+  ExtValue raw{};
+  std::memcpy(raw.data(), &v, sizeof(v));
+  return raw;
+}
+
+ExtValue ext_text(const std::string & text)
+{
+  ExtValue raw{};
+  std::memcpy(raw.data(), text.data(), std::min(text.size(), raw.size()));
+  return raw;
 }
 
 // Pure conversion tests need no ROS stack.
@@ -150,6 +178,53 @@ public:
     return mmsg;
   }
 
+  mavlink::mavlink_message_t fcu_param_ext_value(
+    const std::string & id, MAV_PARAM_EXT_TYPE type, const ExtValue & value,
+    uint16_t index, uint16_t count, uint8_t compid = 1)
+  {
+    PARAM_EXT_VALUE pv{};
+    mavlink::set_string(pv.param_id, id.c_str());
+    pv.param_type = enum_value(type);
+    pv.param_value = value;
+    pv.param_index = index;
+    pv.param_count = count;
+    auto mmsg = convert_message(pv);
+    mmsg.sysid = 1;
+    mmsg.compid = compid;
+    mmsg.msgid = PARAM_EXT_VALUE::MSG_ID;
+    return mmsg;
+  }
+
+  mavlink::mavlink_message_t fcu_param_ext_ack(
+    const std::string & id, MAV_PARAM_EXT_TYPE type, const ExtValue & value, PARAM_ACK result)
+  {
+    PARAM_EXT_ACK ack{};
+    mavlink::set_string(ack.param_id, id.c_str());
+    ack.param_type = enum_value(type);
+    ack.param_value = value;
+    ack.param_result = enum_value(result);
+    auto mmsg = convert_message(ack);
+    mmsg.sysid = 1;
+    mmsg.compid = 1;
+    mmsg.msgid = PARAM_EXT_ACK::MSG_ID;
+    return mmsg;
+  }
+
+  rcl_interfaces::msg::ParameterValue get_parameter(const std::string & name)
+  {
+    auto get_parameters = client->create_client<rcl_interfaces::srv::GetParameters>(
+      "/test_mavros_uas/param/get_parameters");
+    EXPECT_TRUE(get_parameters->wait_for_service(5s));
+    auto req = std::make_shared<rcl_interfaces::srv::GetParameters::Request>();
+    req->names = {name};
+    auto res = call_service(get_parameters, req, 5s);
+    if (res == nullptr || res->values.size() != 1) {
+      ADD_FAILURE() << "get_parameters failed for " << name;
+      return rcl_interfaces::msg::ParameterValue();
+    }
+    return res->values[0];
+  }
+
   template<class M>
   M decode(const mavros_msgs::msg::Mavlink & rmsg)
   {
@@ -226,6 +301,165 @@ TEST_F(ParameterTest, parameter_to_param_set)
     rclcpp::ParameterValue(42), enum_value(MAV_PARAM_TYPE::INT32),
     union_float_from_int(enum_value(MAV_PARAM_TYPE::INT32), 42));
   check(rclcpp::ParameterValue(3.5), enum_value(MAV_PARAM_TYPE::REAL32), 3.5f);
+}
+
+// Pure conversion: PARAM_EXT value -> rclcpp value for every type.
+TEST_F(ParameterTest, parameter_set_value_ext_types)
+{
+  using XT = MAV_PARAM_EXT_TYPE;
+  mavros::std_plugins::Parameter p("TEST");
+
+  auto check_int = [&](XT type, const ExtValue & raw, int64_t expected) {
+      p.set_value_ext(enum_value(type), raw);
+      EXPECT_TRUE(p.extended);
+      EXPECT_EQ(p.ext_type, enum_value(type));
+      EXPECT_EQ(p.param_value.get_type(), rclcpp::PARAMETER_INTEGER);
+      EXPECT_EQ(p.param_value.get<int64_t>(), expected);
+    };
+
+  check_int(XT::UINT8, ext_bytes<uint8_t>(200), 200);
+  check_int(XT::INT8, ext_bytes<int8_t>(-5), -5);
+  check_int(XT::UINT16, ext_bytes<uint16_t>(40000), 40000);
+  check_int(XT::INT16, ext_bytes<int16_t>(-1000), -1000);
+  check_int(XT::UINT32, ext_bytes<uint32_t>(4000000000u), 4000000000);
+  check_int(XT::INT32, ext_bytes<int32_t>(-123456), -123456);
+  check_int(XT::INT64, ext_bytes<int64_t>(-(1ll << 40)), -(1ll << 40));
+  check_int(XT::UINT64, ext_bytes<uint64_t>(1ull << 40), 1ll << 40);
+  // no unsigned 64-bit type in ROS: wraps
+  check_int(XT::UINT64, ext_bytes<uint64_t>(UINT64_MAX), -1);
+
+  p.set_value_ext(enum_value(XT::REAL32), ext_bytes<float>(3.5f));
+  EXPECT_EQ(p.param_value.get_type(), rclcpp::PARAMETER_DOUBLE);
+  EXPECT_DOUBLE_EQ(p.param_value.get<double>(), 3.5);
+
+  p.set_value_ext(enum_value(XT::REAL64), ext_bytes<double>(1e-300));
+  EXPECT_EQ(p.param_value.get_type(), rclcpp::PARAMETER_DOUBLE);
+  EXPECT_DOUBLE_EQ(p.param_value.get<double>(), 1e-300);
+
+  // custom: text
+  p.set_value_ext(enum_value(XT::CUSTOM), ext_text("caf\xc3\xa9 net"));
+  EXPECT_EQ(p.param_value.get_type(), rclcpp::PARAMETER_STRING);
+  EXPECT_EQ(p.param_value.get<std::string>(), "caf\xc3\xa9 net");
+
+  p.set_value_ext(enum_value(XT::CUSTOM), ext_text(""));
+  EXPECT_EQ(p.param_value.get_type(), rclcpp::PARAMETER_STRING);
+  EXPECT_EQ(p.param_value.get<std::string>(), "");
+
+  // all 128 bytes used, no terminator
+  p.set_value_ext(enum_value(XT::CUSTOM), ext_text(std::string(128, 'x')));
+  EXPECT_EQ(p.param_value.get_type(), rclcpp::PARAMETER_STRING);
+  EXPECT_EQ(p.param_value.get<std::string>(), std::string(128, 'x'));
+
+  // custom: not a text
+  const std::vector<ExtValue> not_a_text{
+    ext_text(std::string("ab\0cd", 5)),   // data after the terminator
+    ext_text("\xff\xfe"),                 // not UTF-8
+    ext_text("\xc0\xaf"),                 // overlong
+    ext_text("a\x01"),                    // control character
+  };
+  for (const auto & raw : not_a_text) {
+    p.set_value_ext(enum_value(XT::CUSTOM), raw);
+    ASSERT_EQ(p.param_value.get_type(), rclcpp::PARAMETER_BYTE_ARRAY);
+    auto bytes = p.param_value.get<std::vector<uint8_t>>();
+    ASSERT_EQ(bytes.size(), raw.size());
+    EXPECT_TRUE(std::equal(bytes.begin(), bytes.end(), raw.begin(), [](uint8_t a, char b) {
+        return a == static_cast<uint8_t>(b);
+      }));
+  }
+
+  // unsupported
+  p.set_value_ext(99, ExtValue{});
+  EXPECT_EQ(p.param_value.get_type(), rclcpp::PARAMETER_NOT_SET);
+}
+
+// Pure conversion: rclcpp value -> PARAM_EXT_SET.
+TEST_F(ParameterTest, parameter_to_param_ext_set)
+{
+  using XT = MAV_PARAM_EXT_TYPE;
+  using mavros::std_plugins::Parameter;
+
+  // ext_type 0: the parameter is not known, the type comes from the value
+  auto encode = [](const rclcpp::ParameterValue & v, uint8_t ext_type, PARAM_EXT_SET & ps) {
+      Parameter p("TEST", 0, 0, v);
+      p.extended = true;
+      p.ext_type = ext_type;
+      std::string reason;
+      const bool ok = p.to_param_ext_set(ps, reason);
+      EXPECT_EQ(ok, reason.empty());
+      return ok;
+    };
+  auto check = [&](const rclcpp::ParameterValue & v, XT known, XT expected, const ExtValue & raw) {
+      PARAM_EXT_SET ps{};
+      ASSERT_TRUE(encode(v, enum_value(known), ps));
+      EXPECT_EQ(mavlink::to_string(ps.param_id), "TEST");
+      EXPECT_EQ(ps.param_type, enum_value(expected));
+      EXPECT_EQ(ps.param_value, raw);
+    };
+  const auto unknown = static_cast<XT>(0);
+
+  // the type that the device reported
+  check(rclcpp::ParameterValue(200), XT::UINT8, XT::UINT8, ext_bytes<uint8_t>(200));
+  check(rclcpp::ParameterValue(true), XT::UINT8, XT::UINT8, ext_bytes<uint8_t>(1));
+  check(rclcpp::ParameterValue(-5), XT::INT8, XT::INT8, ext_bytes<int8_t>(-5));
+  check(rclcpp::ParameterValue(40000), XT::UINT16, XT::UINT16, ext_bytes<uint16_t>(40000));
+  check(rclcpp::ParameterValue(-1000), XT::INT16, XT::INT16, ext_bytes<int16_t>(-1000));
+  check(
+    rclcpp::ParameterValue(static_cast<int64_t>(4000000000)), XT::UINT32, XT::UINT32,
+    ext_bytes<uint32_t>(4000000000u));
+  check(rclcpp::ParameterValue(-123456), XT::INT32, XT::INT32, ext_bytes<int32_t>(-123456));
+  check(
+    rclcpp::ParameterValue(static_cast<int64_t>(1ll << 40)), XT::INT64, XT::INT64,
+    ext_bytes<int64_t>(1ll << 40));
+  check(
+    rclcpp::ParameterValue(static_cast<int64_t>(-1)), XT::UINT64, XT::UINT64,
+    ext_bytes<uint64_t>(UINT64_MAX));
+  check(rclcpp::ParameterValue(3.5), XT::REAL32, XT::REAL32, ext_bytes<float>(3.5f));
+  check(rclcpp::ParameterValue(1e-300), XT::REAL64, XT::REAL64, ext_bytes<double>(1e-300));
+  // an integer is fine for a real parameter
+  check(rclcpp::ParameterValue(7), XT::REAL64, XT::REAL64, ext_bytes<double>(7.0));
+  check(rclcpp::ParameterValue("net"), XT::CUSTOM, XT::CUSTOM, ext_text("net"));
+  check(
+    rclcpp::ParameterValue(std::vector<uint8_t>{1, 0, 2}), XT::CUSTOM, XT::CUSTOM,
+    ext_text(std::string("\x01\x00\x02", 3)));
+  check(
+    rclcpp::ParameterValue(std::string(128, 'x')), XT::CUSTOM, XT::CUSTOM,
+    ext_text(std::string(128, 'x')));
+
+  // the type from the value
+  check(rclcpp::ParameterValue(true), unknown, XT::UINT8, ext_bytes<uint8_t>(1));
+  check(rclcpp::ParameterValue(42), unknown, XT::INT64, ext_bytes<int64_t>(42));
+  check(rclcpp::ParameterValue(3.5), unknown, XT::REAL64, ext_bytes<double>(3.5));
+  check(rclcpp::ParameterValue("net"), unknown, XT::CUSTOM, ext_text("net"));
+
+  // out of range
+  PARAM_EXT_SET ps{};
+  EXPECT_FALSE(encode(rclcpp::ParameterValue(256), enum_value(XT::UINT8), ps));
+  EXPECT_FALSE(encode(rclcpp::ParameterValue(-1), enum_value(XT::UINT8), ps));
+  EXPECT_FALSE(encode(rclcpp::ParameterValue(-129), enum_value(XT::INT8), ps));
+  EXPECT_FALSE(encode(rclcpp::ParameterValue(-1), enum_value(XT::UINT32), ps));
+  EXPECT_FALSE(
+    encode(rclcpp::ParameterValue(static_cast<int64_t>(1ll << 31)), enum_value(XT::INT32), ps));
+  EXPECT_FALSE(encode(rclcpp::ParameterValue(std::string(129, 'x')), enum_value(XT::CUSTOM), ps));
+
+  // wrong type
+  EXPECT_FALSE(encode(rclcpp::ParameterValue(1.5), enum_value(XT::INT32), ps));
+  EXPECT_FALSE(encode(rclcpp::ParameterValue("1"), enum_value(XT::INT32), ps));
+  EXPECT_FALSE(encode(rclcpp::ParameterValue("1.5"), enum_value(XT::REAL64), ps));
+  EXPECT_FALSE(encode(rclcpp::ParameterValue(1), enum_value(XT::CUSTOM), ps));
+  EXPECT_FALSE(encode(rclcpp::ParameterValue(std::vector<int64_t>{1}), 0, ps));
+}
+
+// Pure: which values can not go by the classic protocol.
+TEST_F(ParameterTest, parameter_needs_extended)
+{
+  using mavros::std_plugins::Parameter;
+
+  EXPECT_FALSE(Parameter::needs_extended(rclcpp::ParameterValue(true)));
+  EXPECT_FALSE(Parameter::needs_extended(rclcpp::ParameterValue(42)));
+  EXPECT_FALSE(Parameter::needs_extended(rclcpp::ParameterValue(3.5)));
+  EXPECT_TRUE(Parameter::needs_extended(rclcpp::ParameterValue(static_cast<int64_t>(1ll << 31))));
+  EXPECT_TRUE(Parameter::needs_extended(rclcpp::ParameterValue("text")));
+  EXPECT_TRUE(Parameter::needs_extended(rclcpp::ParameterValue(std::vector<uint8_t>{1})));
 }
 
 // Pure conversion: excluded parameter ids.
@@ -545,6 +779,388 @@ TEST_F(ParamFlowTest, scheduled_pull_waits_for_active_set)
 
   ASSERT_EQ(wait_requests(PARAM_REQUEST_LIST::MSG_ID, 1, 15s).size(), 1u);
   inject(fcu_param_value("FRESH", enum_value(MAV_PARAM_TYPE::REAL32), 4.0f, 0, 1));
+}
+
+// Extended list is pulled after the classic one, and merged with it.
+TEST_F(ParamFlowTest, pull_classic_then_extended)
+{
+  using XT = MAV_PARAM_EXT_TYPE;
+
+  auto pull_client = client->create_client<ParamPull>("/test_mavros_uas/param/pull");
+  ASSERT_TRUE(pull_client->wait_for_service(5s));
+  auto future = pull_client->async_send_request(std::make_shared<ParamPull::Request>());
+  ASSERT_EQ(wait_requests(PARAM_REQUEST_LIST::MSG_ID, 1).size(), 1u);
+  EXPECT_EQ(wait_requests(PARAM_EXT_REQUEST_LIST::MSG_ID, 0).size(), 0u);
+
+  inject(fcu_param_value("A_0", enum_value(MAV_PARAM_TYPE::INT32),
+        union_float_from_int(enum_value(MAV_PARAM_TYPE::INT32), 10), 0, 2));
+  inject(fcu_param_value("A_1", enum_value(MAV_PARAM_TYPE::REAL32), 2.5f, 1, 2));
+
+  auto lists = wait_requests(PARAM_EXT_REQUEST_LIST::MSG_ID, 1);
+  ASSERT_EQ(lists.size(), 1u);
+  EXPECT_EQ(decode<PARAM_EXT_REQUEST_LIST>(lists.front()).target_system, 1);
+  EXPECT_EQ(decode<PARAM_EXT_REQUEST_LIST>(lists.front()).target_component, 1);
+  EXPECT_EQ(future.wait_for(0s), std::future_status::timeout);
+
+  // The device serves its numeric parameters by both protocols.
+  inject(fcu_param_ext_value("A_0", XT::INT32, ext_bytes<int32_t>(11), 0, 4));
+  inject(fcu_param_ext_value("X_NAME", XT::CUSTOM, ext_text("net"), 1, 4));
+  // index 2 is lost
+  inject(fcu_param_ext_value("X_REAL", XT::REAL64, ext_bytes<double>(1e-300), 3, 4));
+
+  auto reads = wait_requests(PARAM_EXT_REQUEST_READ::MSG_ID, 1);
+  ASSERT_EQ(reads.size(), 1u);
+  EXPECT_EQ(decode<PARAM_EXT_REQUEST_READ>(reads.front()).param_index, 2);
+  EXPECT_EQ(wait_requests(PARAM_REQUEST_READ::MSG_ID, 0).size(), 0u);
+  inject(fcu_param_ext_value("X_BIG", XT::INT64, ext_bytes<int64_t>(1ll << 40), 2, 4));
+
+  ASSERT_EQ(future.wait_for(5s), std::future_status::ready);
+  auto res = future.get();
+  ASSERT_NE(res, nullptr);
+  EXPECT_TRUE(res->success);
+  EXPECT_EQ(res->param_received, 5u);
+
+  // the classic value stays
+  EXPECT_EQ(get_parameter("A_0").integer_value, 10);
+  EXPECT_DOUBLE_EQ(get_parameter("A_1").double_value, 2.5);
+  auto name = get_parameter("X_NAME");
+  EXPECT_EQ(name.type, rcl_interfaces::msg::ParameterType::PARAMETER_STRING);
+  EXPECT_EQ(name.string_value, "net");
+  EXPECT_EQ(get_parameter("X_BIG").integer_value, 1ll << 40);
+  EXPECT_DOUBLE_EQ(get_parameter("X_REAL").double_value, 1e-300);
+
+  auto describe = client->create_client<rcl_interfaces::srv::DescribeParameters>(
+    "/test_mavros_uas/param/describe_parameters");
+  ASSERT_TRUE(describe->wait_for_service(5s));
+  auto dreq = std::make_shared<rcl_interfaces::srv::DescribeParameters::Request>();
+  dreq->names = {"A_0", "X_BIG"};
+  auto dres = call_service(describe, dreq, 5s);
+  ASSERT_NE(dres, nullptr);
+  ASSERT_EQ(dres->descriptors.size(), 2u);
+  EXPECT_EQ(dres->descriptors[0].description, "");
+  EXPECT_EQ(dres->descriptors[1].description, "PARAM_EXT type INT64");
+}
+
+// A device that does not answer is asked once per connection.
+TEST_F(ParamFlowTest, pull_without_extended_answer)
+{
+  auto pull_client = client->create_client<ParamPull>("/test_mavros_uas/param/pull");
+  ASSERT_TRUE(pull_client->wait_for_service(5s));
+
+  auto pull = [&]() {
+      auto req = std::make_shared<ParamPull::Request>();
+      req->force_pull = true;
+      auto future = pull_client->async_send_request(req);
+      // the capture is cleared before each next pull
+      EXPECT_EQ(wait_requests(PARAM_REQUEST_LIST::MSG_ID, 1).size(), 1u);
+      inject(fcu_param_value("A_0", enum_value(MAV_PARAM_TYPE::REAL32), 1.0f, 0, 1));
+      EXPECT_EQ(future.wait_for(5s), std::future_status::ready);
+      return future.get();
+    };
+
+  auto res = pull();
+  ASSERT_NE(res, nullptr);
+  EXPECT_TRUE(res->success);
+  EXPECT_EQ(res->param_received, 1u);
+  // the request and param_retries(1) resend
+  EXPECT_EQ(wait_requests(PARAM_EXT_REQUEST_LIST::MSG_ID, 2).size(), 2u);
+
+  {
+    std::lock_guard<std::mutex> lock(requests_mutex);
+    out->clear();
+  }
+  res = pull();
+  ASSERT_NE(res, nullptr);
+  EXPECT_TRUE(res->success);
+  EXPECT_EQ(wait_requests(PARAM_REQUEST_LIST::MSG_ID, 1).size(), 1u);
+  EXPECT_EQ(wait_requests(PARAM_EXT_REQUEST_LIST::MSG_ID, 0).size(), 0u);
+
+  // asked again after reconnect
+  uas->update_connection_status(false);
+  uas->update_connection_status(true);
+  {
+    std::lock_guard<std::mutex> lock(requests_mutex);
+    out->clear();
+  }
+  res = pull();
+  ASSERT_NE(res, nullptr);
+  EXPECT_TRUE(res->success);
+  EXPECT_EQ(wait_requests(PARAM_EXT_REQUEST_LIST::MSG_ID, 2).size(), 2u);
+}
+
+// A device may serve the extended protocol only.
+TEST_F(ParamFlowTest, pull_extended_only)
+{
+  auto pull_client = client->create_client<ParamPull>("/test_mavros_uas/param/pull");
+  ASSERT_TRUE(pull_client->wait_for_service(5s));
+  auto future = pull_client->async_send_request(std::make_shared<ParamPull::Request>());
+
+  // the classic request times out
+  ASSERT_EQ(wait_requests(PARAM_EXT_REQUEST_LIST::MSG_ID, 1).size(), 1u);
+  EXPECT_EQ(wait_requests(PARAM_REQUEST_LIST::MSG_ID, 0).size(), 2u);
+  inject(fcu_param_ext_value("X_NAME", MAV_PARAM_EXT_TYPE::CUSTOM, ext_text("net"), 0, 1));
+
+  ASSERT_EQ(future.wait_for(5s), std::future_status::ready);
+  auto res = future.get();
+  ASSERT_NE(res, nullptr);
+  EXPECT_TRUE(res->success);
+  EXPECT_EQ(res->param_received, 1u);
+}
+
+// param_ext parameter switches the extended protocol off.
+TEST_F(ParamFlowTest, extended_disabled)
+{
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_ext", false));
+
+  auto pull_client = client->create_client<ParamPull>("/test_mavros_uas/param/pull");
+  ASSERT_TRUE(pull_client->wait_for_service(5s));
+  auto future = pull_client->async_send_request(std::make_shared<ParamPull::Request>());
+  ASSERT_EQ(wait_requests(PARAM_REQUEST_LIST::MSG_ID, 1).size(), 1u);
+  inject(fcu_param_value("A_0", enum_value(MAV_PARAM_TYPE::REAL32), 1.0f, 0, 1));
+  ASSERT_EQ(future.wait_for(5s), std::future_status::ready);
+  EXPECT_TRUE(future.get()->success);
+
+  // values of the device are not taken
+  inject(fcu_param_ext_value("X_NAME", MAV_PARAM_EXT_TYPE::CUSTOM, ext_text("net"), 0, 1));
+  EXPECT_EQ(
+    get_parameter("X_NAME").type, rcl_interfaces::msg::ParameterType::PARAMETER_NOT_SET);
+
+  // a string can not be sent
+  auto set_client = client->create_client<ParamSetV2>("/test_mavros_uas/param/set");
+  ASSERT_TRUE(set_client->wait_for_service(5s));
+  auto req = std::make_shared<ParamSetV2::Request>();
+  req->param_id = "X_NAME";
+  req->force_set = true;
+  req->value.type = rcl_interfaces::msg::ParameterType::PARAMETER_STRING;
+  req->value.string_value = "other";
+  auto res = call_service(set_client, req, 5s);
+  ASSERT_NE(res, nullptr);
+  EXPECT_FALSE(res->success);
+
+  EXPECT_EQ(wait_requests(PARAM_EXT_REQUEST_LIST::MSG_ID, 0).size(), 0u);
+  EXPECT_EQ(wait_requests(PARAM_EXT_SET::MSG_ID, 0).size(), 0u);
+  EXPECT_EQ(wait_requests(PARAM_SET::MSG_ID, 0).size(), 0u);
+}
+
+// Extended parameters of other components are not parameters of the target.
+TEST_F(ParamFlowTest, extended_value_of_other_component_is_ignored)
+{
+  inject(fcu_param_ext_value("CAM_MODE", MAV_PARAM_EXT_TYPE::UINT8, ext_bytes<uint8_t>(1), 0, 1,
+      100));
+  inject(fcu_param_ext_value("X_MODE", MAV_PARAM_EXT_TYPE::UINT8, ext_bytes<uint8_t>(2), 0, 1));
+
+  EXPECT_EQ(
+    get_parameter("CAM_MODE").type, rcl_interfaces::msg::ParameterType::PARAMETER_NOT_SET);
+  EXPECT_EQ(get_parameter("X_MODE").integer_value, 2);
+}
+
+// Set flow: a string goes by PARAM_EXT_SET, the device answers with PARAM_EXT_ACK.
+TEST_F(ParamFlowTest, set_extended_string)
+{
+  using XT = MAV_PARAM_EXT_TYPE;
+
+  inject(fcu_param_ext_value("X_NAME", XT::CUSTOM, ext_text("net"), 0, 1));
+
+  auto set_parameters = client->create_client<rcl_interfaces::srv::SetParameters>(
+    "/test_mavros_uas/param/set_parameters");
+  ASSERT_TRUE(set_parameters->wait_for_service(5s));
+  auto req = std::make_shared<rcl_interfaces::srv::SetParameters::Request>();
+  req->parameters.push_back(rclcpp::Parameter("X_NAME", "other net").to_parameter_msg());
+  auto future = set_parameters->async_send_request(req);
+
+  auto sets = wait_requests(PARAM_EXT_SET::MSG_ID, 1);
+  ASSERT_EQ(sets.size(), 1u);
+  auto pset = decode<PARAM_EXT_SET>(sets.front());
+  EXPECT_EQ(mavlink::to_string(pset.param_id), "X_NAME");
+  EXPECT_EQ(pset.param_type, enum_value(XT::CUSTOM));
+  EXPECT_EQ(pset.param_value, ext_text("other net"));
+  EXPECT_EQ(pset.target_system, 1);
+  EXPECT_EQ(pset.target_component, 1);
+  EXPECT_EQ(wait_requests(PARAM_SET::MSG_ID, 0).size(), 0u);
+
+  // the device may change the value
+  inject(fcu_param_ext_ack("X_NAME", XT::CUSTOM, ext_text("other"), PARAM_ACK::ACCEPTED));
+
+  ASSERT_EQ(future.wait_for(5s), std::future_status::ready);
+  auto res = future.get();
+  ASSERT_NE(res, nullptr);
+  ASSERT_EQ(res->results.size(), 1u);
+  EXPECT_TRUE(res->results[0].successful);
+  EXPECT_EQ(get_parameter("X_NAME").string_value, "other");
+  EXPECT_EQ(wait_requests(PARAM_EXT_SET::MSG_ID, 0).size(), 1u);
+}
+
+// Set flow: the value is sent in the type of the parameter, if it fits.
+TEST_F(ParamFlowTest, set_extended_checks_the_value)
+{
+  using XT = MAV_PARAM_EXT_TYPE;
+
+  inject(fcu_param_ext_value("X_MODE", XT::UINT8, ext_bytes<uint8_t>(1), 0, 1));
+
+  auto set_parameters = client->create_client<rcl_interfaces::srv::SetParameters>(
+    "/test_mavros_uas/param/set_parameters");
+  ASSERT_TRUE(set_parameters->wait_for_service(5s));
+
+  auto req = std::make_shared<rcl_interfaces::srv::SetParameters::Request>();
+  req->parameters.push_back(rclcpp::Parameter("X_MODE", 256).to_parameter_msg());
+  req->parameters.push_back(rclcpp::Parameter("X_MODE", "two").to_parameter_msg());
+  auto res = call_service(set_parameters, req, 5s);
+  ASSERT_NE(res, nullptr);
+  ASSERT_EQ(res->results.size(), 2u);
+  EXPECT_FALSE(res->results[0].successful);
+  EXPECT_EQ(res->results[0].reason, "Value does not fit to PARAM_EXT type UINT8");
+  EXPECT_FALSE(res->results[1].successful);
+  EXPECT_EQ(res->results[1].reason, "string value can not be sent as PARAM_EXT type UINT8");
+  EXPECT_EQ(wait_requests(PARAM_EXT_SET::MSG_ID, 0).size(), 0u);
+
+  req->parameters.clear();
+  req->parameters.push_back(rclcpp::Parameter("X_MODE", 2).to_parameter_msg());
+  auto future = set_parameters->async_send_request(req);
+  auto sets = wait_requests(PARAM_EXT_SET::MSG_ID, 1);
+  ASSERT_EQ(sets.size(), 1u);
+  auto pset = decode<PARAM_EXT_SET>(sets.front());
+  EXPECT_EQ(pset.param_type, enum_value(XT::UINT8));
+  EXPECT_EQ(pset.param_value, ext_bytes<uint8_t>(2));
+  inject(fcu_param_ext_ack("X_MODE", XT::UINT8, ext_bytes<uint8_t>(2), PARAM_ACK::ACCEPTED));
+
+  ASSERT_EQ(future.wait_for(5s), std::future_status::ready);
+  EXPECT_TRUE(future.get()->results.at(0).successful);
+  EXPECT_EQ(get_parameter("X_MODE").integer_value, 2);
+}
+
+// Set flow: the device rejects the value and reports the current one.
+TEST_F(ParamFlowTest, set_extended_rejected)
+{
+  using XT = MAV_PARAM_EXT_TYPE;
+
+  inject(fcu_param_ext_value("X_MODE", XT::UINT8, ext_bytes<uint8_t>(1), 0, 1));
+
+  auto set_parameters = client->create_client<rcl_interfaces::srv::SetParameters>(
+    "/test_mavros_uas/param/set_parameters");
+  ASSERT_TRUE(set_parameters->wait_for_service(5s));
+  auto req = std::make_shared<rcl_interfaces::srv::SetParameters::Request>();
+  req->parameters.push_back(rclcpp::Parameter("X_MODE", 9).to_parameter_msg());
+  auto future = set_parameters->async_send_request(req);
+  ASSERT_EQ(wait_requests(PARAM_EXT_SET::MSG_ID, 1).size(), 1u);
+
+  inject(
+    fcu_param_ext_ack("X_MODE", XT::UINT8, ext_bytes<uint8_t>(1), PARAM_ACK::VALUE_UNSUPPORTED));
+
+  ASSERT_EQ(future.wait_for(5s), std::future_status::ready);
+  auto res = future.get();
+  ASSERT_NE(res, nullptr);
+  ASSERT_EQ(res->results.size(), 1u);
+  EXPECT_FALSE(res->results[0].successful);
+  EXPECT_EQ(res->results[0].reason, "Device does not support that value");
+  EXPECT_EQ(get_parameter("X_MODE").integer_value, 1);
+  // a final answer: no resend
+  std::this_thread::sleep_for(300ms);
+  EXPECT_EQ(wait_requests(PARAM_EXT_SET::MSG_ID, 0).size(), 1u);
+}
+
+// Set flow: PARAM_ACK_IN_PROGRESS stops resends, the final ack completes the set.
+TEST_F(ParamFlowTest, set_extended_in_progress)
+{
+  using XT = MAV_PARAM_EXT_TYPE;
+
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_set_timeout", 0.2));
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_retries", 5));
+  inject(fcu_param_ext_value("X_NAME", XT::CUSTOM, ext_text("net"), 0, 1));
+
+  auto set_client = client->create_client<ParamSetV2>("/test_mavros_uas/param/set");
+  ASSERT_TRUE(set_client->wait_for_service(5s));
+  auto req = std::make_shared<ParamSetV2::Request>();
+  req->param_id = "X_NAME";
+  req->value.type = rcl_interfaces::msg::ParameterType::PARAMETER_STRING;
+  req->value.string_value = "other";
+  auto future = set_client->async_send_request(req);
+  ASSERT_EQ(wait_requests(PARAM_EXT_SET::MSG_ID, 1).size(), 1u);
+
+  inject(fcu_param_ext_ack("X_NAME", XT::CUSTOM, ext_text("net"), PARAM_ACK::IN_PROGRESS));
+  // longer than two timeouts
+  EXPECT_EQ(future.wait_for(500ms), std::future_status::timeout);
+  EXPECT_EQ(wait_requests(PARAM_EXT_SET::MSG_ID, 0).size(), 1u);
+
+  inject(fcu_param_ext_ack("X_NAME", XT::CUSTOM, ext_text("other"), PARAM_ACK::ACCEPTED));
+  ASSERT_EQ(future.wait_for(5s), std::future_status::ready);
+  auto res = future.get();
+  ASSERT_NE(res, nullptr);
+  EXPECT_TRUE(res->success);
+  EXPECT_EQ(res->value.string_value, "other");
+  EXPECT_EQ(get_parameter("X_NAME").string_value, "other");
+}
+
+// Set flow: no answer to PARAM_EXT_SET.
+TEST_F(ParamFlowTest, set_extended_timeout)
+{
+  inject(fcu_param_ext_value("X_NAME", MAV_PARAM_EXT_TYPE::CUSTOM, ext_text("net"), 0, 1));
+
+  auto set_client = client->create_client<ParamSetV2>("/test_mavros_uas/param/set");
+  ASSERT_TRUE(set_client->wait_for_service(5s));
+  auto req = std::make_shared<ParamSetV2::Request>();
+  req->param_id = "X_NAME";
+  req->value.type = rcl_interfaces::msg::ParameterType::PARAMETER_STRING;
+  req->value.string_value = "other";
+  auto res = call_service(set_client, req, 10s);
+
+  ASSERT_NE(res, nullptr);
+  EXPECT_FALSE(res->success);
+  // initial send + param_retries(1) resend
+  EXPECT_EQ(wait_requests(PARAM_EXT_SET::MSG_ID, 0).size(), 2u);
+  EXPECT_EQ(get_parameter("X_NAME").string_value, "net");
+}
+
+// Set flow: a value that only the extended protocol can carry makes a new
+// parameter an extended one.
+TEST_F(ParamFlowTest, set_extended_unknown_param)
+{
+  using XT = MAV_PARAM_EXT_TYPE;
+
+  auto set_client = client->create_client<ParamSetV2>("/test_mavros_uas/param/set");
+  ASSERT_TRUE(set_client->wait_for_service(5s));
+  auto req = std::make_shared<ParamSetV2::Request>();
+  req->param_id = "X_NEW";
+  req->force_set = true;
+  req->value.type = rcl_interfaces::msg::ParameterType::PARAMETER_STRING;
+  req->value.string_value = "text";
+  auto future = set_client->async_send_request(req);
+
+  auto sets = wait_requests(PARAM_EXT_SET::MSG_ID, 1);
+  ASSERT_EQ(sets.size(), 1u);
+  EXPECT_EQ(decode<PARAM_EXT_SET>(sets.front()).param_type, enum_value(XT::CUSTOM));
+
+  // a rejected set does not make the parameter known
+  inject(fcu_param_ext_ack("X_NEW", XT::CUSTOM, ext_text(""), PARAM_ACK::FAILED));
+  ASSERT_EQ(future.wait_for(5s), std::future_status::ready);
+  EXPECT_FALSE(future.get()->success);
+  EXPECT_EQ(get_parameter("X_NEW").type, rcl_interfaces::msg::ParameterType::PARAMETER_NOT_SET);
+
+  future = set_client->async_send_request(req);
+  ASSERT_EQ(wait_requests(PARAM_EXT_SET::MSG_ID, 2).size(), 2u);
+  inject(fcu_param_ext_ack("X_NEW", XT::CUSTOM, ext_text("text"), PARAM_ACK::ACCEPTED));
+  ASSERT_EQ(future.wait_for(5s), std::future_status::ready);
+  EXPECT_TRUE(future.get()->success);
+  EXPECT_EQ(get_parameter("X_NEW").string_value, "text");
+}
+
+// A string can not go to a parameter of the classic protocol.
+TEST_F(ParamFlowTest, set_classic_param_rejects_string)
+{
+  inject(fcu_param_value("A_0", enum_value(MAV_PARAM_TYPE::REAL32), 1.0f, 0, 1));
+
+  auto set_parameters = client->create_client<rcl_interfaces::srv::SetParameters>(
+    "/test_mavros_uas/param/set_parameters");
+  ASSERT_TRUE(set_parameters->wait_for_service(5s));
+  auto req = std::make_shared<rcl_interfaces::srv::SetParameters::Request>();
+  req->parameters.push_back(rclcpp::Parameter("A_0", "text").to_parameter_msg());
+  auto res = call_service(set_parameters, req, 5s);
+
+  ASSERT_NE(res, nullptr);
+  ASSERT_EQ(res->results.size(), 1u);
+  EXPECT_FALSE(res->results[0].successful);
+  EXPECT_EQ(res->results[0].reason, "string value can not be sent by the parameter protocol");
+  EXPECT_EQ(wait_requests(PARAM_SET::MSG_ID, 0).size(), 0u);
+  EXPECT_EQ(wait_requests(PARAM_EXT_SET::MSG_ID, 0).size(), 0u);
 }
 
 }   // namespace uas

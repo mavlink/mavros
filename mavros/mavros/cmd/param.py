@@ -118,6 +118,13 @@ def dump(client, file_format, force, file_):
     param_file.parameters = values
     param_file.save(file_)
 
+    if param_file.skipped:
+        click.echo(
+            "Not saved, the file format holds numbers only: "
+            + ", ".join(param_file.skipped),
+            err=True,
+        )
+
 
 @param.command()
 @click.argument("param_id", type=str)
@@ -134,7 +141,11 @@ def get(client, param_id):
 @pass_client
 def set(client, param_id, value):  # noqa A001
     """Set one parameter."""
-    if "." in value:
+    current = client.param.values.get(param_id)
+    if current is not None and isinstance(current.value, str):
+        # a string parameter of the extended parameter protocol
+        val = value
+    elif "." in value:
         val = float(value)
     else:
         val = int(value)
