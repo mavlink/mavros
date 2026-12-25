@@ -186,6 +186,34 @@ def test_help_lists_watch(mav):
     assert "watch" in ret.output
 
 
+@pytest.mark.parametrize(
+    "error, exit_code",
+    [
+        # the reader of the output is gone: `mav param watch | head -1`
+        (BrokenPipeError(32, "Broken pipe"), 0),
+        (RuntimeError("no output"), 1),
+    ],
+)
+def test_watch_ends_on_output_error(mav, no_wait, monkeypatch, error, exit_code):
+    # the callback runs in the spinner thread, an exception must not stay there
+    no_wait(param_module)
+    echo = MagicMock(side_effect=error)
+    monkeypatch.setattr(param_module.click, "echo", echo)
+
+    def subscribe(callback):
+        callback(make_event("A_1", 1))
+        callback(make_event("A_2", 2))
+
+    mav.client.param.subscribe_events.side_effect = subscribe
+
+    ret = mav("param", "watch", catch_exceptions=True)
+
+    assert ret.exit_code == exit_code, ret.output
+    assert ret.exception is (None if exit_code == 0 else error)
+    # nothing is printed after the error
+    echo.assert_called_once()
+
+
 def test_watch_ctrl_c_exits_cleanly(mav, monkeypatch):
     class InterruptEvent:
         def wait(self):
