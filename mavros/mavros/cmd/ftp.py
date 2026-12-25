@@ -172,6 +172,17 @@ def rmdir(ctx, client, path):
     client.ftp.rmdir(str(path))
 
 
+@ftp.command("mv", aliases=["rename"])
+@click.argument("old_path", type=click.Path(exists=False), nargs=1, required=True)
+@click.argument("new_path", type=click.Path(exists=False), nargs=1, required=True)
+@pass_client
+def move(client, old_path, new_path):
+    """Move or rename a file."""
+    old_path = resolve_path(old_path)
+    new_path = resolve_path(new_path)
+    client.ftp.rename(str(old_path), str(new_path))
+
+
 @ftp.command()
 @click.option(
     "--progressbar/--no-progressbar", " /-q", default=True, help="show progress bar"

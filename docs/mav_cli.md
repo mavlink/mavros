@@ -73,6 +73,7 @@ Simple MAVLink FTP client.
 - `reset` - reset the FTP session.
 - `mkdir PATH` - create a directory.
 - `rmdir PATH` - remove a directory.
+- `mv OLD_PATH NEW_PATH` - rename or move a file (`rename` is an alias).
 - `download SRC DEST` - download a file (`--verify`, progress bar).
 - `upload SRC DEST` - upload a file (`--verify`, `--overwrite`, progress bar).
 - `verify LOCAL REMOTE` - verify a file against the remote copy.

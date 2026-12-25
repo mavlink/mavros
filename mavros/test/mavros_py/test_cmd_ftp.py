@@ -137,6 +137,30 @@ def test_path_commands(mav, pwd_file, command, method):
     assert mav("ftp", command).exit_code == 2
 
 
+def test_mv(mav, pwd_file):
+    pwd_file.write_text("/fs")
+
+    ret = mav("ftp", "mv", "a", "b")
+
+    assert ret.exit_code == 0, ret.output
+    mav.client.ftp.rename.assert_called_once_with("/fs/a", "/fs/b")
+
+    ret = mav("ftp", "rename", "/etc/a", "b")
+
+    assert ret.exit_code == 0, ret.output
+    mav.client.ftp.rename.assert_called_with("/etc/a", "/fs/b")
+
+    assert mav("ftp", "mv").exit_code == 2
+    assert mav("ftp", "mv", "a").exit_code == 2
+
+
+def test_help_lists_mv_alias(mav):
+    ret = mav("ftp", "--help")
+
+    assert ret.exit_code == 0, ret.output
+    assert "mv (rename)" in ret.output
+
+
 def test_reset(mav):
     assert mav("ftp", "reset").exit_code == 0
     mav.client.ftp.reset_server.assert_called_once_with()
