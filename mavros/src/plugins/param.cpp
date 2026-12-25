@@ -14,8 +14,12 @@
  * @{
  */
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
+#include <limits>
 #include <string>
 #include <set>
 #include <unordered_map>
@@ -71,18 +75,31 @@ static constexpr const char * events = "/parameter_events";
  *
  * So no reason to really use boost::any.
  * But feel free to fire an issue if your AP does not like it.
+ *
+ * Extended parameter protocol (PARAM_EXT_*) adds:
+ * - int64, uint64 - stored as integer. ROS has no unsigned 64-bit type,
+ *   so uint64 values above INT64_MAX wrap to negative ones.
+ * - real64 - stored as double
+ * - custom - a NUL-terminated UTF-8 text is stored as string,
+ *   any other content as byte array of all 128 bytes.
  */
 class Parameter
 {
 public:
   using MT = mavlink::common::MAV_PARAM_TYPE;
+  using XT = mavlink::common::MAV_PARAM_EXT_TYPE;
   using PARAM_SET = mavlink::common::msg::PARAM_SET;
+  using PARAM_EXT_SET = mavlink::common::msg::PARAM_EXT_SET;
+  //! Value field of PARAM_EXT_VALUE, PARAM_EXT_SET and PARAM_EXT_ACK
+  using ExtValue = std::array<char, 128>;
 
   rclcpp::Time stamp;
   std::string param_id;
   rclcpp::ParameterValue param_value;
   uint16_t param_index;
   uint16_t param_count;
+  bool extended{false};   //!< read and written with PARAM_EXT_*
+  uint8_t ext_type{0};    //!< MAV_PARAM_EXT_TYPE of extended parameter, 0 if unknown
 
   explicit Parameter(
     const std::string & param_id_,
@@ -102,6 +119,9 @@ public:
   {
   }
 
+  /**
+   * Set value from PARAM_VALUE, byte-wise encoding (PX4).
+   */
   void set_value(mavlink::common::msg::PARAM_VALUE & pmsg)
   {
     mavlink::mavlink_param_union_t uv;
@@ -167,7 +187,7 @@ public:
   }
 
   /**
-   * Variation of set_value with quirks for ArduPilotMega
+   * Set value from PARAM_VALUE, C-cast encoding (ArduPilot).
    */
   void set_value_apm_quirk(mavlink::common::msg::PARAM_VALUE & pmsg)
   {
@@ -222,7 +242,7 @@ public:
     }
   }
 
-  //! Make PARAM_SET message. Set target ids manually!
+  //! Make PARAM_SET message, byte-wise encoding. Set target ids manually!
   PARAM_SET to_param_set() const
   {
     mavlink::mavlink_param_union_t uv{};
@@ -269,7 +289,7 @@ public:
     return ret;
   }
 
-  //! Make PARAM_SET message. Set target ids manually!
+  //! Make PARAM_SET message, C-cast encoding. Set target ids manually!
   PARAM_SET to_param_set_apm_qurk() const
   {
     PARAM_SET ret{};
@@ -305,6 +325,212 @@ public:
     }
 
     return ret;
+  }
+
+  //! Values of these types can only go by the extended protocol
+  static bool needs_extended(const rclcpp::ParameterValue & value)
+  {
+    switch (value.get_type()) {
+      case rclcpp::PARAMETER_STRING:
+      case rclcpp::PARAMETER_BYTE_ARRAY:
+        return true;
+      case rclcpp::PARAMETER_INTEGER: {
+          auto v = value.get<int64_t>();
+          return v < std::numeric_limits<int32_t>::min() ||
+                 v > std::numeric_limits<int32_t>::max();
+        }
+      default:
+        return false;
+    }
+  }
+
+  //! PARAM_SET can carry values of these types
+  static bool is_classic_type(const rclcpp::ParameterValue & value)
+  {
+    switch (value.get_type()) {
+      case rclcpp::PARAMETER_BOOL:
+      case rclcpp::PARAMETER_INTEGER:
+      case rclcpp::PARAMETER_DOUBLE:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  static const char * ext_type_name(uint8_t type)
+  {
+    switch (type) {
+      case enum_value(XT::UINT8): return "UINT8";
+      case enum_value(XT::INT8): return "INT8";
+      case enum_value(XT::UINT16): return "UINT16";
+      case enum_value(XT::INT16): return "INT16";
+      case enum_value(XT::UINT32): return "UINT32";
+      case enum_value(XT::INT32): return "INT32";
+      case enum_value(XT::UINT64): return "UINT64";
+      case enum_value(XT::INT64): return "INT64";
+      case enum_value(XT::REAL32): return "REAL32";
+      case enum_value(XT::REAL64): return "REAL64";
+      case enum_value(XT::CUSTOM): return "CUSTOM";
+      default: return "UNKNOWN";
+    }
+  }
+
+  /**
+   * Set value from PARAM_EXT_VALUE or PARAM_EXT_ACK.
+   *
+   * Values are encoded bytewise, little-endian, from the start of the field.
+   */
+  void set_value_ext(uint8_t type, const ExtValue & raw)
+  {
+    extended = true;
+    ext_type = type;
+
+    switch (type) {
+      case enum_value(XT::UINT8): param_value = ext_load<uint8_t, int64_t>(raw); break;
+      case enum_value(XT::INT8): param_value = ext_load<int8_t, int64_t>(raw); break;
+      case enum_value(XT::UINT16): param_value = ext_load<uint16_t, int64_t>(raw); break;
+      case enum_value(XT::INT16): param_value = ext_load<int16_t, int64_t>(raw); break;
+      case enum_value(XT::UINT32): param_value = ext_load<uint32_t, int64_t>(raw); break;
+      case enum_value(XT::INT32): param_value = ext_load<int32_t, int64_t>(raw); break;
+      case enum_value(XT::UINT64): param_value = ext_load<uint64_t, int64_t>(raw); break;
+      case enum_value(XT::INT64): param_value = ext_load<int64_t, int64_t>(raw); break;
+      case enum_value(XT::REAL32): param_value = ext_load<float, double>(raw); break;
+      case enum_value(XT::REAL64): param_value = ext_load<double, double>(raw); break;
+      case enum_value(XT::CUSTOM): {
+          const auto len = strnlen(raw.data(), raw.size());
+          const bool zero_padded = std::all_of(
+            raw.begin() + len, raw.end(), [](char c) {return c == '\0';});
+          std::string text(raw.data(), len);
+
+          if (zero_padded && is_utf8_text(text)) {
+            param_value = rclcpp::ParameterValue(text);
+          } else {
+            param_value = rclcpp::ParameterValue(std::vector<uint8_t>(raw.begin(), raw.end()));
+          }
+          break;
+        }
+
+      default:
+        RCLCPP_WARN(
+          get_logger(), "PR: Unsupported extended param %s type: %u", param_id.c_str(), type);
+        param_value = rclcpp::ParameterValue();
+    }
+  }
+
+  /**
+   * Make PARAM_EXT_SET message. Set target ids manually!
+   *
+   * The value is sent in the type the device reported for that parameter.
+   * A parameter not known yet gets its type from the ROS value.
+   *
+   * @return false and the reason, if the value does not fit to that type
+   */
+  bool to_param_ext_set(PARAM_EXT_SET & ret, std::string & reason) const
+  {
+    const auto rtype = param_value.get_type();
+    uint8_t type = ext_type;
+
+    if (type == 0) {
+      switch (rtype) {
+        case rclcpp::PARAMETER_BOOL: type = enum_value(XT::UINT8); break;
+        case rclcpp::PARAMETER_INTEGER: type = enum_value(XT::INT64); break;
+        case rclcpp::PARAMETER_DOUBLE: type = enum_value(XT::REAL64); break;
+        case rclcpp::PARAMETER_STRING:
+        case rclcpp::PARAMETER_BYTE_ARRAY: type = enum_value(XT::CUSTOM); break;
+        default: break;
+      }
+    }
+
+    ret = PARAM_EXT_SET{};
+    mavlink::set_string(ret.param_id, param_id);
+    ret.param_type = type;
+
+    const bool is_integer = rtype == rclcpp::PARAMETER_INTEGER || rtype == rclcpp::PARAMETER_BOOL;
+    const bool is_number = is_integer || rtype == rclcpp::PARAMETER_DOUBLE;
+    const int64_t int_value =
+      rtype == rclcpp::PARAMETER_INTEGER ? param_value.get<int64_t>() :
+      rtype == rclcpp::PARAMETER_BOOL ? param_value.get<bool>() : 0;
+    const double real_value =
+      rtype == rclcpp::PARAMETER_DOUBLE ? param_value.get<double>() : int_value;
+
+    bool type_ok = false;
+    bool range_ok = true;
+
+    switch (type) {
+      case enum_value(XT::UINT8):
+        type_ok = is_integer;
+        range_ok = ext_store_int<uint8_t>(ret.param_value, int_value);
+        break;
+      case enum_value(XT::INT8):
+        type_ok = is_integer;
+        range_ok = ext_store_int<int8_t>(ret.param_value, int_value);
+        break;
+      case enum_value(XT::UINT16):
+        type_ok = is_integer;
+        range_ok = ext_store_int<uint16_t>(ret.param_value, int_value);
+        break;
+      case enum_value(XT::INT16):
+        type_ok = is_integer;
+        range_ok = ext_store_int<int16_t>(ret.param_value, int_value);
+        break;
+      case enum_value(XT::UINT32):
+        type_ok = is_integer;
+        range_ok = ext_store_int<uint32_t>(ret.param_value, int_value);
+        break;
+      case enum_value(XT::INT32):
+        type_ok = is_integer;
+        range_ok = ext_store_int<int32_t>(ret.param_value, int_value);
+        break;
+      case enum_value(XT::UINT64):
+        // values above INT64_MAX are given as negative ones, see set_value_ext()
+        type_ok = is_integer;
+        ext_store(ret.param_value, static_cast<uint64_t>(int_value));
+        break;
+      case enum_value(XT::INT64):
+        type_ok = is_integer;
+        ext_store(ret.param_value, int_value);
+        break;
+      case enum_value(XT::REAL32):
+        type_ok = is_number;
+        ext_store(ret.param_value, static_cast<float>(real_value));
+        break;
+      case enum_value(XT::REAL64):
+        type_ok = is_number;
+        ext_store(ret.param_value, real_value);
+        break;
+      case enum_value(XT::CUSTOM):
+        if (rtype == rclcpp::PARAMETER_STRING) {
+          const auto & text = param_value.get<std::string>();
+          type_ok = true;
+          range_ok = text.size() <= ret.param_value.size();
+          if (range_ok) {
+            std::memcpy(ret.param_value.data(), text.data(), text.size());
+          }
+        } else if (rtype == rclcpp::PARAMETER_BYTE_ARRAY) {
+          const auto & bytes = param_value.get<std::vector<uint8_t>>();
+          type_ok = true;
+          range_ok = bytes.size() <= ret.param_value.size();
+          if (range_ok) {
+            std::memcpy(ret.param_value.data(), bytes.data(), bytes.size());
+          }
+        }
+        break;
+      default:
+        break;
+    }
+
+    if (!type_ok) {
+      reason = utils::format(
+        "%s value can not be sent as PARAM_EXT type %s",
+        rclcpp::to_string(rtype).c_str(), ext_type_name(type));
+      return false;
+    }
+    if (!range_ok) {
+      reason = utils::format("Value does not fit to PARAM_EXT type %s", ext_type_name(type));
+      return false;
+    }
+
+    return true;
   }
 
   // for debugging
@@ -344,6 +570,9 @@ public:
     msg.name = param_id;
     msg.type = param_value.get_type();
     msg.read_only = check_exclude_param_id(param_id);
+    if (extended) {
+      msg.description = utils::format("PARAM_EXT type %s", ext_type_name(ext_type));
+    }
 #ifndef USE_OLD_DECLARE_PARAMETER
     msg.dynamic_typing = true;
 #endif
@@ -384,6 +613,81 @@ public:
   {
     return rclcpp::get_logger("mavros.param");
   }
+
+private:
+  template<typename T, typename R>
+  static rclcpp::ParameterValue ext_load(const ExtValue & raw)
+  {
+    T v;
+    std::memcpy(&v, raw.data(), sizeof(v));
+    return rclcpp::ParameterValue(static_cast<R>(v));
+  }
+
+  template<typename T>
+  static void ext_store(ExtValue & raw, T v)
+  {
+    std::memcpy(raw.data(), &v, sizeof(v));
+  }
+
+  //! Store integer, return false if it is out of range of the type
+  template<typename T>
+  static bool ext_store_int(ExtValue & raw, int64_t v)
+  {
+    if (v < static_cast<int64_t>(std::numeric_limits<T>::min()) ||
+      v > static_cast<int64_t>(std::numeric_limits<T>::max()))
+    {
+      return false;
+    }
+
+    ext_store(raw, static_cast<T>(v));
+    return true;
+  }
+
+  //! Check that string is a valid UTF-8 without control characters
+  static bool is_utf8_text(const std::string & s)
+  {
+    size_t i = 0;
+    while (i < s.size()) {
+      const uint8_t c = s[i];
+      size_t len;
+      uint32_t cp;
+
+      if (c < 0x80) {
+        len = 1; cp = c;
+      } else if ((c & 0xe0) == 0xc0) {
+        len = 2; cp = c & 0x1f;
+      } else if ((c & 0xf0) == 0xe0) {
+        len = 3; cp = c & 0x0f;
+      } else if ((c & 0xf8) == 0xf0) {
+        len = 4; cp = c & 0x07;
+      } else {
+        return false;
+      }
+
+      if (i + len > s.size()) {
+        return false;
+      }
+      for (size_t k = 1; k < len; k++) {
+        const uint8_t cc = s[i + k];
+        if ((cc & 0xc0) != 0x80) {
+          return false;
+        }
+        cp = (cp << 6) | (cc & 0x3f);
+      }
+
+      static constexpr uint32_t min_cp[] = {0, 0, 0x80, 0x800, 0x10000};
+      if (cp < min_cp[len] || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+        return false;   // overlong, out of range or surrogate
+      }
+      if (cp < 0x20 && cp != '\t' && cp != '\n' && cp != '\r') {
+        return false;   // control character: binary data
+      }
+
+      i += len;
+    }
+
+    return true;
+  }
 };
 
 
@@ -397,6 +701,7 @@ public:
   {
     bool success;
     Parameter param;
+    std::string reason{};
   };
 
   ParamSetOpt(const Parameter & _p, size_t _rem)
@@ -407,6 +712,8 @@ public:
   Parameter param;
   std::atomic<size_t> retries_remaining;
   std::atomic<bool> completed{false};
+  //! PARAM_EXT_ACK said that the value is received, do not resend
+  std::atomic<bool> in_progress{false};
   std::promise<Result> promise;
 };
 
@@ -416,7 +723,26 @@ public:
  * @plugin param
  *
  * Implements the
- * [MAVLink Parameter Protocol](https://mavlink.io/en/services/parameter.html).
+ * [MAVLink Parameter Protocol](https://mavlink.io/en/services/parameter.html)
+ * and the
+ * [Extended Parameter Protocol](https://mavlink.io/en/services/parameter_ext.html).
+ *
+ * Parameters of both protocols are in one list. The classic list is pulled
+ * first, then the extended one. A parameter that the device serves by both
+ * protocols is read and written by the classic one. Extended parameters
+ * are taken from the target component only.
+ *
+ * MAVLink has no capability flag for the extended protocol, so the plugin
+ * asks for the extended list once per connection, and uses the protocol
+ * if the device answers.
+ *
+ * The [encoding](https://mavlink.io/en/services/parameter.html#parameter-encoding)
+ * of the values of the classic protocol comes from the capability flags
+ * `PARAM_ENCODE_BYTEWISE` and `PARAM_ENCODE_C_CAST`. For a device that
+ * sets none of them, it is C-cast for ArduPilot and byte-wise for others.
+ *
+ * `PARAM_ERROR` fails a set without waiting for the timeout, and skips
+ * an index that the device can not read while the list is pulled.
  */
 class ParamPlugin : public plugin::Plugin
 {
@@ -515,6 +841,14 @@ public:
         param_retries_count = p.as_int();
       });
 
+    //! Use the extended parameter protocol (PARAM_EXT_*) if the device answers to it.
+    node_declare_and_watch_parameter(
+      "param_ext", true, [&](const rclcpp::Parameter & p) {
+        lock_guard lock(mutex);
+        param_ext_enabled = p.as_bool();
+        ext_state = EXT::UNKNOWN;
+      });
+
     schedule_timer =
       node->create_wall_timer(BOOTUP_TIME, std::bind(&ParamPlugin::schedule_cb, this));
     schedule_timer->cancel();
@@ -532,6 +866,9 @@ public:
   {
     return {
       make_handler(&ParamPlugin::handle_param_value),
+      make_handler(&ParamPlugin::handle_param_ext_value),
+      make_handler(&ParamPlugin::handle_param_ext_ack),
+      make_handler(&ParamPlugin::handle_param_error),
     };
   }
 
@@ -582,6 +919,20 @@ private:
   ssize_t param_count;
   PR param_state;
 
+  //! Is the extended parameter protocol served by the device?
+  enum class EXT
+  {
+    UNKNOWN,        //!< not asked yet
+    SUPPORTED,      //!< got an answer
+    UNSUPPORTED     //!< no answer to the list request
+  };
+
+  bool param_ext_enabled{true};
+  EXT ext_state{EXT::UNKNOWN};
+  bool list_ext{false};         //!< the list being received is the extended one
+  bool list_any_ok{false};      //!< one of the lists of the current pull is received
+  size_t list_received{0};      //!< number of indexes received of the current list
+
   size_t param_rx_retries;
   std::atomic<bool> is_timedout;
   std::mutex list_cond_mutex;
@@ -602,29 +953,20 @@ private:
 
     auto update_parameter = [this, &pmsg](Parameter & p, bool is_new) {
         p.stamp = node->now();
-        if (uas->is_ardupilotmega()) {
+        // the device serves it by the classic protocol too: use that one
+        p.extended = false;
+        p.ext_type = 0;
+        if (use_c_cast_encoding()) {
           p.set_value_apm_quirk(pmsg);
         } else {
           p.set_value(pmsg);
         }
 
-        param_event_pub->publish(p.to_event_msg());
-        {
-          rcl_interfaces::msg::ParameterEvent evt{};
-          evt.stamp = p.stamp;
-          evt.node = node->get_fully_qualified_name();
-          if (is_new) {
-            evt.new_parameters.push_back(p.to_parameter_msg());
-          } else {
-            evt.changed_parameters.push_back(p.to_parameter_msg());
-          }
-
-          std_event_pub->publish(evt);
-        }
+        publish_events(p, is_new);
 
         // check that ack required
         auto set_it = set_parameters.find(p.param_id);
-        if (set_it != set_parameters.end()) {
+        if (set_it != set_parameters.end() && !set_it->second->param.extended) {
           // Guard against double-set if timeout already fired
           if (!set_it->second->completed.exchange(true)) {
             set_it->second->promise.set_value({true, p});
@@ -658,12 +1000,229 @@ private:
       RCLCPP_DEBUG_STREAM(lg, "PR: New param " << p.to_string());
     }
 
+    if (!list_ext) {
+      list_rx_progress(pmsg.param_index, pmsg.param_count);
+    }
+  }
+
+  void handle_param_ext_value(
+    const mavlink::mavlink_message_t * msg,
+    mavlink::common::msg::PARAM_EXT_VALUE & pmsg,
+    plugin::filter::SystemAndOk filter [[maybe_unused]])
+  {
+    lock_guard lock(mutex);
+
+    // other components (e.g. cameras) serve their own extended parameters
+    if (!param_ext_enabled || !uas->is_my_target(msg->sysid, msg->compid)) {
+      return;
+    }
+
+    ext_state = EXT::SUPPORTED;
+    store_ext_value(
+      mavlink::to_string(pmsg.param_id), pmsg.param_type, pmsg.param_value,
+      pmsg.param_index, pmsg.param_count);
+
+    if (list_ext) {
+      list_rx_progress(pmsg.param_index, pmsg.param_count);
+    }
+  }
+
+  void handle_param_ext_ack(
+    const mavlink::mavlink_message_t * msg,
+    mavlink::common::msg::PARAM_EXT_ACK & ack,
+    plugin::filter::SystemAndOk filter [[maybe_unused]])
+  {
+    using mavlink::common::PARAM_ACK;
+
+    lock_guard lock(mutex);
+
+    if (!param_ext_enabled || !uas->is_my_target(msg->sysid, msg->compid)) {
+      return;
+    }
+
+    ext_state = EXT::SUPPORTED;
+
+    auto lg = get_logger();
+    auto param_id = mavlink::to_string(ack.param_id);
+
+    std::shared_ptr<ParamSetOpt> opt;
+    auto set_it = set_parameters.find(param_id);
+    if (set_it != set_parameters.end() && set_it->second->param.extended) {
+      opt = set_it->second;
+    }
+
+    if (ack.param_result == enum_value(PARAM_ACK::IN_PROGRESS)) {
+      // the final result comes by another ack
+      RCLCPP_DEBUG(lg, "PR: Param %s set in progress", param_id.c_str());
+      if (opt) {
+        opt->in_progress = true;
+        if (param_state == PR::TXPARAM) {
+          restart_timeout_timer();
+        }
+      }
+      return;
+    }
+
+    const bool accepted = ack.param_result == enum_value(PARAM_ACK::ACCEPTED);
+    std::string reason;
+    if (!accepted) {
+      reason =
+        ack.param_result == enum_value(PARAM_ACK::VALUE_UNSUPPORTED) ?
+        "Device does not support that value" : "Device failed to set the value";
+      RCLCPP_WARN(lg, "PR: Param %s set rejected: %s", param_id.c_str(), reason.c_str());
+    }
+
+    // The ack carries the new value if it is accepted, and the current one otherwise.
+    // A rejected set of an unknown parameter does not make it known.
+    const bool is_known = parameters.find(param_id) != parameters.end();
+    auto * p = (accepted || is_known) ?
+      store_ext_value(param_id, ack.param_type, ack.param_value, UINT16_MAX, 0) : nullptr;
+
+    if (opt && !opt->completed.exchange(true)) {
+      opt->promise.set_value({accepted, p ? *p : opt->param, reason});
+    }
+  }
+
+  void handle_param_error(
+    const mavlink::mavlink_message_t * msg [[maybe_unused]],
+    mavlink::common::msg::PARAM_ERROR & perr,
+    plugin::filter::SystemAndOk filter [[maybe_unused]])
+  {
+    lock_guard lock(mutex);
+
+    // it answers to the request of one system
+    if (!uas->is_addressed_to_us(perr.target_system, perr.target_component)) {
+      return;
+    }
+
+    auto lg = get_logger();
+    auto reason = param_error_str(perr.error);
+    const bool is_requested_idx = !list_ext && param_state == PR::RXPARAM_TIMEDOUT &&
+      !parameters_missing_idx.empty() && perr.param_index == parameters_missing_idx.front();
+
+    if (param_state == PR::TXPARAM && perr.param_index == -1) {
+      auto param_id = mavlink::to_string(perr.param_id);
+      auto set_it = set_parameters.find(param_id);
+      if (set_it == set_parameters.end() || set_it->second->param.extended) {
+        return;
+      }
+
+      RCLCPP_WARN(lg, "PR: Param %s set rejected: %s", param_id.c_str(), reason);
+      // no reason to send it again
+      if (!set_it->second->completed.exchange(true)) {
+        set_it->second->promise.set_value({false, set_it->second->param, reason});
+      }
+
+    } else if (is_requested_idx) {
+      RCLCPP_WARN(lg, "PR: request param #%d rejected: %s", perr.param_index, reason);
+      skip_missing_param();
+    }
+  }
+
+  static const char * param_error_str(uint8_t error)
+  {
+    using PE = mavlink::common::MAV_PARAM_ERROR;
+
+    switch (error) {
+      case enum_value(PE::DOES_NOT_EXIST): return "Parameter does not exist";
+      case enum_value(PE::VALUE_OUT_OF_RANGE): return "Value is out of range";
+      case enum_value(PE::PERMISSION_DENIED): return "Permission denied";
+      case enum_value(PE::COMPONENT_NOT_FOUND): return "Component not found";
+      case enum_value(PE::READ_ONLY): return "Parameter is read-only";
+      case enum_value(PE::TYPE_UNSUPPORTED): return "Parameter type is not supported";
+      case enum_value(PE::TYPE_MISMATCH): return "Parameter type does not match";
+      case enum_value(PE::READ_FAIL): return "Reading of the parameter failed";
+      default: return "Parameter protocol error";
+    }
+  }
+
+  /**
+   * Encoding of the values in PARAM_VALUE and PARAM_SET.
+   *
+   * The device says it by a capability flag. One that sets none of them
+   * (or both) is known by its type: ArduPilot uses C-cast, others byte-wise.
+   */
+  bool use_c_cast_encoding()
+  {
+    const bool c_cast = uas->has_capability(uas::MAV_CAP::PARAM_ENCODE_C_CAST);
+    const bool bytewise = uas->has_capability(uas::MAV_CAP::PARAM_ENCODE_BYTEWISE);
+
+    if (c_cast != bytewise) {
+      return c_cast;
+    }
+
+    return uas->is_ardupilotmega();
+  }
+
+  /* -*- common parts of the message handlers -*- */
+
+  void publish_events(const Parameter & p, bool is_new)
+  {
+    param_event_pub->publish(p.to_event_msg());
+
+    rcl_interfaces::msg::ParameterEvent evt{};
+    evt.stamp = p.stamp;
+    evt.node = node->get_fully_qualified_name();
+    if (is_new) {
+      evt.new_parameters.push_back(p.to_parameter_msg());
+    } else {
+      evt.changed_parameters.push_back(p.to_parameter_msg());
+    }
+
+    std_event_pub->publish(evt);
+  }
+
+  /**
+   * Store the value of an extended parameter.
+   *
+   * @param index  UINT16_MAX if it is not known, as in PARAM_EXT_ACK
+   * @return the parameter, nullptr if the classic protocol serves it
+   */
+  Parameter * store_ext_value(
+    const std::string & param_id, uint8_t type, const Parameter::ExtValue & value,
+    uint16_t index, uint16_t count)
+  {
+    auto lg = get_logger();
+
+    auto param_it = parameters.find(param_id);
+    if (param_it != parameters.end() && !param_it->second.extended) {
+      RCLCPP_DEBUG(lg, "PR: Extended value of classic param %s ignored", param_id.c_str());
+      return nullptr;
+    }
+
+    const bool is_new = param_it == parameters.end();
+    if (is_new) {
+      param_it = parameters.emplace(param_id, Parameter(param_id, index, count)).first;
+    }
+
+    auto & p = param_it->second;
+    p.stamp = node->now();
+    p.set_value_ext(type, value);
+    if (index != UINT16_MAX) {
+      p.param_index = index;
+      p.param_count = count;
+    }
+
+    publish_events(p, is_new);
+    RCLCPP_DEBUG_STREAM(
+      lg, "PR: " << (is_new ? "New" : "Update") << " ext param " << p.to_string());
+
+    return &p;
+  }
+
+  /**
+   * Account a received value of the list that is being received.
+   */
+  void list_rx_progress(uint16_t rx_index, uint16_t rx_count)
+  {
+    auto lg = get_logger();
+
     if (param_state == PR::RXLIST || param_state == PR::RXPARAM ||
       param_state == PR::RXPARAM_TIMEDOUT)
     {
       // we received first param. setup list timeout
       if (param_state == PR::RXLIST) {
-        param_count = pmsg.param_count;
+        param_count = rx_count;
         param_state = PR::RXPARAM;
 
         parameters_missing_idx.clear();
@@ -684,22 +1243,24 @@ private:
       // Issue #276
       bool it_is_first_requested = false;
       if (!parameters_missing_idx.empty()) {
-        it_is_first_requested = (parameters_missing_idx.front() == pmsg.param_index);
+        it_is_first_requested = (parameters_missing_idx.front() == rx_index);
       }
 
       // remove idx for that message
-      parameters_missing_idx.remove(pmsg.param_index);
+      const auto missing_before = parameters_missing_idx.size();
+      parameters_missing_idx.remove(rx_index);
+      list_received += missing_before - parameters_missing_idx.size();
 
       // in receiving mode we use param_rx_retries for LIST and PARAM
       if (it_is_first_requested) {
         RCLCPP_DEBUG(
           lg, "PR: got a value of a requested param idx=%u, "
-          "resetting retries count", pmsg.param_index);
+          "resetting retries count", rx_index);
         param_rx_retries = param_retries_count;
       } else if (param_state == PR::RXPARAM_TIMEDOUT) {
         RCLCPP_INFO(
           lg, "PR: got an unsolicited param value idx=%u, "
-          "not resetting retries count %zu", pmsg.param_index, param_rx_retries);
+          "not resetting retries count %zu", rx_index, param_rx_retries);
       }
 
       // Unsolicited replies must not postpone the current missing parameter's retry.
@@ -709,14 +1270,13 @@ private:
 
       /* index starting from 0, receivig done */
       if (parameters_missing_idx.empty()) {
-        ssize_t missed = param_count - parameters.size();
-        RCLCPP_INFO_EXPRESSION(lg, missed == 0, "PR: parameters list received");
+        ssize_t missed = list_missed();
+        RCLCPP_INFO_EXPRESSION(lg, missed == 0, "PR: %s list received", list_name());
         RCLCPP_WARN_EXPRESSION(
           lg,
-          missed > 0, "PR: parameters list received, but %zd parametars are missed",
-          missed);
-        go_idle();
-        notify_list_receiving();
+          missed > 0, "PR: %s list received, but %zd parametars are missed",
+          list_name(), missed);
+        finish_list(true);
 
       } else if (param_state == PR::RXPARAM_TIMEDOUT && it_is_first_requested) {
         uint16_t first_miss_idx = parameters_missing_idx.front();
@@ -730,6 +1290,16 @@ private:
 
   void param_request_list()
   {
+    if (list_ext) {
+      RCLCPP_DEBUG(get_logger(), "PR:m: request ext list");
+
+      mavlink::common::msg::PARAM_EXT_REQUEST_LIST rql{};
+      uas->msg_set_target(rql);
+
+      uas->send_message(rql);
+      return;
+    }
+
     RCLCPP_DEBUG(get_logger(), "PR:m: request list");
 
     mavlink::common::msg::PARAM_REQUEST_LIST rql{};
@@ -742,7 +1312,21 @@ private:
   {
     rcpputils::require_true(index >= -1);
 
-    RCLCPP_DEBUG(get_logger(), "PR:m: request '%s', idx %d", id.c_str(), index);
+    RCLCPP_DEBUG(
+      get_logger(), "PR:m: request %s'%s', idx %d", list_ext ? "ext " : "", id.c_str(), index);
+
+    if (list_ext) {
+      mavlink::common::msg::PARAM_EXT_REQUEST_READ rqr{};
+      uas->msg_set_target(rqr);
+      rqr.param_index = index;
+
+      if (index == -1) {
+        mavlink::set_string(rqr.param_id, id);
+      }
+
+      uas->send_message(rqr);
+      return;
+    }
 
     mavlink::common::msg::PARAM_REQUEST_READ rqr{};
     uas->msg_set_target(rqr);
@@ -759,9 +1343,23 @@ private:
   {
     RCLCPP_DEBUG_STREAM(get_logger(), "PR:m: set param " << param.to_string());
 
+    if (param.extended) {
+      mavlink::common::msg::PARAM_EXT_SET ps{};
+      std::string reason;
+      // the value is checked before the first send
+      if (!param.to_param_ext_set(ps, reason)) {
+        return;
+      }
+
+      uas->msg_set_target(ps);
+
+      uas->send_message(ps);
+      return;
+    }
+
     // GCC 4.8 can't type out lambda return
     auto ps = ([this, &param]() -> mavlink::common::msg::PARAM_SET {
-        if (uas->is_ardupilotmega()) {
+        if (use_c_cast_encoding()) {
           return param.to_param_set_apm_qurk();
         } else {
           return param.to_param_set();
@@ -794,11 +1392,14 @@ private:
     lock_guard lock(mutex);
 
     if (connected) {
+      // another device may be there
+      ext_state = EXT::UNKNOWN;
       schedule_pull();
     } else {
       schedule_timer->cancel();
       if (param_state != PR::IDLE) {
         is_timedout = true;
+        list_ext = false;
         go_idle();
         notify_list_receiving();
       }
@@ -824,13 +1425,59 @@ private:
     }
 
     RCLCPP_DEBUG(get_logger(), "PR: start scheduled pull");
-    param_state = PR::RXLIST;
-    param_rx_retries = param_retries_count;
+    start_pull();
+  }
+
+  //! Start to receive the lists: the classic one, then the extended one
+  void start_pull()
+  {
     begin_list_receiving();
     clear_all_parameters();
+    list_any_ok = false;
+
+    start_list(false);
+  }
+
+  void start_list(bool ext)
+  {
+    list_ext = ext;
+    list_received = 0;
+    parameters_missing_idx.clear();
+    param_state = PR::RXLIST;
+    param_rx_retries = param_retries_count;
 
     restart_timeout_timer();
     param_request_list();
+  }
+
+  /**
+   * The list is received, or there is nothing more to wait for.
+   *
+   * @param ok  the device answered to the list request
+   */
+  void finish_list(bool ok)
+  {
+    list_any_ok = list_any_ok || ok;
+
+    if (!list_ext && param_ext_enabled && ext_state != EXT::UNSUPPORTED) {
+      start_list(true);
+      return;
+    }
+
+    list_ext = false;
+    is_timedout = !list_any_ok;
+    go_idle();
+    notify_list_receiving();
+  }
+
+  const char * list_name() const
+  {
+    return list_ext ? "extended parameters" : "parameters";
+  }
+
+  ssize_t list_missed() const
+  {
+    return param_count - static_cast<ssize_t>(list_received);
   }
 
   void timeout_cb()
@@ -842,25 +1489,32 @@ private:
 
     if (param_state == PR::RXLIST && param_rx_retries > 0) {
       param_rx_retries--;
-      RCLCPP_WARN(lg, "PR: request list timeout, retries left %zu", param_rx_retries);
+      if (list_ext) {
+        // most devices do not serve the extended protocol
+        RCLCPP_DEBUG(lg, "PR: request ext list timeout, retries left %zu", param_rx_retries);
+      } else {
+        RCLCPP_WARN(lg, "PR: request list timeout, retries left %zu", param_rx_retries);
+      }
 
       restart_timeout_timer();
       param_request_list();
 
+    } else if (param_state == PR::RXLIST && list_ext) {
+      RCLCPP_INFO(lg, "PR: no answer to PARAM_EXT request, extended parameters are not used");
+      ext_state = EXT::UNSUPPORTED;
+      finish_list(false);
+
     } else if (param_state == PR::RXLIST) {
       RCLCPP_ERROR(lg, "PR: request list timeout, no retries left");
-      is_timedout = true;
-      go_idle();
-      notify_list_receiving();
+      finish_list(false);
 
     } else if (param_state == PR::RXPARAM || param_state == PR::RXPARAM_TIMEDOUT) {
       if (parameters_missing_idx.empty()) {
         RCLCPP_WARN(
           lg, "PR: missing list is clear, but we in RXPARAM state, "
           "maybe last rerequest fails. Params missed: %zd",
-          param_count - parameters.size());
-        go_idle();
-        notify_list_receiving();
+          list_missed());
+        finish_list(true);
         return;
       }
 
@@ -876,24 +1530,7 @@ private:
 
       } else {
         RCLCPP_ERROR(lg, "PR: request param #%u completely missing.", first_miss_idx);
-        parameters_missing_idx.pop_front();
-        if (!parameters_missing_idx.empty()) {
-          restart_timeout_timer();
-          param_rx_retries = param_retries_count;
-          first_miss_idx = parameters_missing_idx.front();
-
-          RCLCPP_WARN(
-            lg, "PR: %zu params still missing, trying to request next: #%u",
-            parameters_missing_idx.size(), first_miss_idx);
-          param_request_read("", first_miss_idx);
-        } else {
-          ssize_t missed = param_count - parameters.size();
-          RCLCPP_WARN(
-            lg, "PR: parameters list received, but %zd parameters are missed",
-            missed);
-          go_idle();
-          notify_list_receiving();
-        }
+        skip_missing_param();
       }
 
     } else if (param_state == PR::TXPARAM) {
@@ -904,7 +1541,12 @@ private:
         return;
       }
 
-      if (it->second->retries_remaining > 0) {
+      if (it->second->retries_remaining > 0 && it->second->in_progress) {
+        // the device has the value, wait for the final ack
+        it->second->retries_remaining--;
+        restart_timeout_timer();
+
+      } else if (it->second->retries_remaining > 0) {
         it->second->retries_remaining--;
         RCLCPP_WARN(
           lg, "PR: Resend param set for %s, retries left %zu",
@@ -919,12 +1561,36 @@ private:
           it->second->param.param_id.c_str());
         // Guard against double-set if param value arrives late
         if (!it->second->completed.exchange(true)) {
-          it->second->promise.set_value({false, it->second->param});
+          it->second->promise.set_value({false, it->second->param, "Timed out"});
         }
       }
 
     } else {
       RCLCPP_DEBUG(lg, "PR: timeout in IDLE!");
+    }
+  }
+
+  //! Give up the first missing index of the list, go to the next one
+  void skip_missing_param()
+  {
+    auto lg = get_logger();
+
+    parameters_missing_idx.pop_front();
+    if (!parameters_missing_idx.empty()) {
+      restart_timeout_timer();
+      param_rx_retries = param_retries_count;
+      uint16_t first_miss_idx = parameters_missing_idx.front();
+
+      RCLCPP_WARN(
+        lg, "PR: %zu params still missing, trying to request next: #%u",
+        parameters_missing_idx.size(), first_miss_idx);
+      param_request_read("", first_miss_idx);
+    } else {
+      ssize_t missed = list_missed();
+      RCLCPP_WARN(
+        lg, "PR: %s list received, but %zd parameters are missed",
+        list_name(), missed);
+      finish_list(true);
     }
   }
 
@@ -972,14 +1638,63 @@ private:
     auto wres = future.wait_for(param_set_timeout.to_chrono<std::chrono::nanoseconds>() *
         (param_retries_count + 2));
     if (wres != std::future_status::ready) {
-      return {false, opt->param};
+      return {false, opt->param, "Timed out"};
     }
 
     return future.get();
   }
 
-  ParamSetOpt::Result send_param_set_and_wait(const Parameter & param)
+  /**
+   * Choose the protocol for the new value of the parameter, and check the value.
+   *
+   * @return empty string, or the reason why the value can not be sent
+   */
+  std::string prepare_param_set(Parameter & param)
   {
+    unique_lock lock(mutex);
+
+    // a parameter not known yet goes by the protocol that can carry the value
+    if (!param.extended && param_index_unknown(param) &&
+      Parameter::needs_extended(param.param_value))
+    {
+      param.extended = true;
+      param.ext_type = 0;
+    }
+
+    if (param.extended) {
+      if (!param_ext_enabled) {
+        return "Value needs the extended parameter protocol, which is disabled";
+      }
+
+      mavlink::common::msg::PARAM_EXT_SET ps{};
+      std::string reason;
+      if (!param.to_param_ext_set(ps, reason)) {
+        return reason;
+      }
+    } else if (!Parameter::is_classic_type(param.param_value)) {
+      return utils::format(
+        "%s value can not be sent by the parameter protocol",
+        rclcpp::to_string(param.param_value.get_type()).c_str());
+    }
+
+    return "";
+  }
+
+  //! true if the device did not report that parameter
+  bool param_index_unknown(const Parameter & param)
+  {
+    return parameters.find(param.param_id) == parameters.end();
+  }
+
+  ParamSetOpt::Result send_param_set_and_wait(Parameter param)
+  {
+    auto reason = prepare_param_set(param);
+    if (!reason.empty()) {
+      RCLCPP_ERROR(
+        get_logger(), "PR: Param %s set failed: %s", param.param_id.c_str(), reason.c_str());
+      return {false, param, reason};
+    }
+
     unique_lock lock(mutex);
 
     // add to waiting list
@@ -1044,14 +1759,8 @@ private:
         RCLCPP_INFO(get_logger(), "PR: start force pull");
       }
 
-      param_state = PR::RXLIST;
-      param_rx_retries = param_retries_count;
-      begin_list_receiving();
-      clear_all_parameters();
-
       schedule_timer->cancel();
-      restart_timeout_timer();
-      param_request_list();
+      start_pull();
 
       lock.unlock();
       res->success = wait_fetch_all();
@@ -1188,6 +1897,7 @@ private:
       //              But then it's hard to wait for each result.
       auto sres = send_param_set_and_wait(to_send);
       result.successful = sres.success;
+      result.reason = sres.reason;
       res->results.push_back(result);
     }
   }

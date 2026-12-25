@@ -74,6 +74,21 @@ def test_set(mav, values, name, text, value):
     assert (sent.name, sent.value) == (name, value)
 
 
+def test_set_string_parameter(mav, values):
+    # a parameter of the extended parameter protocol
+    mav.client.param.values.setdefault("WIFI_SSID", "net")
+
+    # its value is a text, also when it looks like a number
+    for text in ("other net", "5.25", "42"):
+        values.reset_mock()
+        ret = mav("param", "set", "WIFI_SSID", text)
+
+        assert ret.exit_code == 0, ret.output
+        assert ret.output == f"{text}\n"
+        (sent,) = values.call_args.kwargs["parameters"]
+        assert (sent.name, sent.value) == ("WIFI_SSID", text)
+
+
 def test_set_not_a_number(mav, values):
     ret = mav("param", "set", "SYSID_THISMAV", "one", catch_exceptions=True)
 
@@ -223,6 +238,25 @@ def test_dump(mav, local, values):
     assert {k: p.value for k, p in loaded.items()} == {
         "SYSID_THISMAV": 1,
         "ACRO_RP_P": 4.5,
+    }
+
+
+def test_dump_leaves_out_not_numbers(mav, local, values):
+    mav.client.param.values.setdefault("WIFI_SSID", "net, with a comma")
+    mav.client.param.values.setdefault("BIG", 1 << 40)
+
+    ret = mav("param", "dump", "-mp", "out.parm")
+
+    assert ret.exit_code == 0, ret.output
+    assert "Not saved, the file format holds numbers only: WIFI_SSID\n" in ret.output
+
+    with (local / "out.parm").open() as fd:
+        loaded = MissionPlannerParam().load(fd).parameters
+
+    assert {k: p.value for k, p in loaded.items()} == {
+        "SYSID_THISMAV": 1,
+        "ACRO_RP_P": 4.5,
+        "BIG": 1 << 40,
     }
 
 

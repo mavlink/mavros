@@ -35,6 +35,8 @@ class ParamFile:
     stamp: typing.Optional[datetime.datetime] = None
     tgt_system: int = 1
     tgt_component: int = 1
+    #: names of the parameters that the last save() left out
+    skipped: typing.List[str] = []
 
     def load(self, file_: typing.TextIO) -> "ParamFile":
         """Load Parameters from a file."""
@@ -43,6 +45,21 @@ class ParamFile:
     def save(self, file_: typing.TextIO):
         """Write Parameters to a file."""
         raise NotImplementedError
+
+    def _numeric_parameters(self) -> typing.Iterator[Parameter]:
+        """
+        Iterate over the parameters that the file formats can hold.
+
+        These formats are made for the numbers of the parameter protocol.
+        Strings and byte arrays of the extended parameter protocol are left out,
+        their names go to the skipped list.
+        """
+        self.skipped = []
+        for p in self.parameters.values():
+            if isinstance(p.value, (int, float)):
+                yield p
+            else:
+                self.skipped.append(p.name)
 
 
 class MavProxyParam(ParamFile):
@@ -84,7 +101,7 @@ class MavProxyParam(ParamFile):
         file_.write(
             f"""#NOTE: {self.stamp.strftime("%d.%m.%Y %T")}{self.CSVDialect.lineterminator}"""
         )
-        for k, p in self.parameters.items():
+        for p in self._numeric_parameters():
             writer.writerow((p.name, p.value))
 
 
@@ -152,7 +169,7 @@ class QGroundControlParam(ParamFile):
             )
         )
         writer.writerow(("# MAV ID", "COMPONENT ID", "PARAM NAME", "VALUE", "(TYPE)"))
-        for k, p in self.parameters.items():
+        for p in self._numeric_parameters():
             writer.writerow(
                 (
                     self.tgt_system,

@@ -87,7 +87,26 @@ Publishes nav_controller_output message https://mavlink.io/en/messages/common.ht
 @plugin param
 
 Implements the
-[MAVLink Parameter Protocol](https://mavlink.io/en/services/parameter.html).</description>
+[MAVLink Parameter Protocol](https://mavlink.io/en/services/parameter.html)
+and the
+[Extended Parameter Protocol](https://mavlink.io/en/services/parameter_ext.html).
+
+Parameters of both protocols are in one list. The classic list is pulled
+first, then the extended one. A parameter that the device serves by both
+protocols is read and written by the classic one. Extended parameters
+are taken from the target component only.
+
+MAVLink has no capability flag for the extended protocol, so the plugin
+asks for the extended list once per connection, and uses the protocol
+if the device answers.
+
+The [encoding](https://mavlink.io/en/services/parameter.html#parameter-encoding)
+of the values of the classic protocol comes from the capability flags
+`PARAM_ENCODE_BYTEWISE` and `PARAM_ENCODE_C_CAST`. For a device that
+sets none of them, it is C-cast for ArduPilot and byte-wise for others.
+
+`PARAM_ERROR` fails a set without waiting for the timeout, and skips
+an index that the device can not read while the list is pulled.</description>
   </class>
   <class name="rallypoint" type="mavros::plugin::PluginFactoryTemplate&lt;mavros::std_plugins::RallypointPlugin&gt;" base_class_type="mavros::plugin::PluginFactory">
     <description>@brief Rallypoint manipulation plugin
@@ -171,4 +190,4 @@ Implements the
 @plugin wind_estimation</description>
   </class>
 </library>
-<!-- [[[end]]] (sum: Z2Dg5NMmn9) -->
+<!-- [[[end]]] (sum: VZj5HzWRxc) -->

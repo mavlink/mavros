@@ -1449,12 +1449,12 @@
     "class_name": "mavros::std_plugins::ParamPlugin",
     "namespace": "mavros::std_plugins",
     "brief": "Parameter manipulation plugin",
-    "description": "Implements the\n[MAVLink Parameter Protocol](https://mavlink.io/en/services/parameter.html).",
+    "description": "Implements the\n[MAVLink Parameter Protocol](https://mavlink.io/en/services/parameter.html)\nand the\n[Extended Parameter Protocol](https://mavlink.io/en/services/parameter_ext.html).\n\n\n\nParameters of both protocols are in one list. The classic list is pulled\nfirst, then the extended one. A parameter that the device serves by both\nprotocols is read and written by the classic one. Extended parameters\nare taken from the target component only.\n\n\n\nMAVLink has no capability flag for the extended protocol, so the plugin\nasks for the extended list once per connection, and uses the protocol\nif the device answers.\n\n\n\nThe [encoding](https://mavlink.io/en/services/parameter.html#parameter-encoding)\nof the values of the classic protocol comes from the capability flags\n`PARAM_ENCODE_BYTEWISE` and `PARAM_ENCODE_C_CAST`. For a device that\nsets none of them, it is C-cast for ArduPilot and byte-wise for others.\n\n\n\n`PARAM_ERROR` fails a set without waiting for the timeout, and skips\nan index that the device can not read while the list is pulled.",
     "publishers": [
       {
         "name": "~/event",
         "type_name": "mavros_msgs::msg::ParamEvent",
-        "line": 445,
+        "line": 771,
         "description": "Parameter change notifications (new/updated/changed).",
         "qos": {
           "kind": "named",
@@ -1465,7 +1465,7 @@
       {
         "name": "PSN::events",
         "type_name": "rcl_interfaces::msg::ParameterEvent",
-        "line": 447,
+        "line": 773,
         "description": "Standard ROS parameter events (on /parameter_events).",
         "qos": {
           "kind": "named",
@@ -1479,7 +1479,7 @@
       {
         "name": "~/pull",
         "type_name": "mavros_msgs::srv::ParamPull",
-        "line": 456,
+        "line": 782,
         "description": "Custom parameter services Fetch all parameters from the device (PARAM_REQUEST_LIST).",
         "qos": {
           "kind": "named",
@@ -1490,7 +1490,7 @@
       {
         "name": "~/set",
         "type_name": "mavros_msgs::srv::ParamSetV2",
-        "line": 461,
+        "line": 787,
         "description": "Set a single parameter value (PARAM_SET).",
         "qos": {
           "kind": "named",
@@ -1501,7 +1501,7 @@
       {
         "name": "PSN::get_parameters",
         "type_name": "rcl_interfaces::srv::GetParameters",
-        "line": 468,
+        "line": 794,
         "description": "Get parameter values from the local cache.",
         "qos": {
           "kind": "named",
@@ -1512,7 +1512,7 @@
       {
         "name": "PSN::get_parameter_types",
         "type_name": "rcl_interfaces::srv::GetParameterTypes",
-        "line": 472,
+        "line": 798,
         "description": "Get parameter types from the local cache.",
         "qos": {
           "kind": "named",
@@ -1523,7 +1523,7 @@
       {
         "name": "PSN::set_parameters",
         "type_name": "rcl_interfaces::srv::SetParameters",
-        "line": 476,
+        "line": 802,
         "description": "Set parameter values (PARAM_SET for each).",
         "qos": {
           "kind": "named",
@@ -1534,7 +1534,7 @@
       {
         "name": "PSN::set_parameters_atomically",
         "type_name": "rcl_interfaces::srv::SetParametersAtomically",
-        "line": 481,
+        "line": 807,
         "description": "Unsupported: device-side atomic set, always reports failure.",
         "qos": {
           "kind": "named",
@@ -1545,7 +1545,7 @@
       {
         "name": "PSN::describe_parameters",
         "type_name": "rcl_interfaces::srv::DescribeParameters",
-        "line": 485,
+        "line": 811,
         "description": "Describe parameter descriptors from the local cache.",
         "qos": {
           "kind": "named",
@@ -1556,7 +1556,7 @@
       {
         "name": "PSN::list_parameters",
         "type_name": "rcl_interfaces::srv::ListParameters",
-        "line": 489,
+        "line": 815,
         "description": "List parameter names from the local cache.",
         "qos": {
           "kind": "named",
@@ -1570,23 +1570,30 @@
       {
         "name": "param_set_timeout",
         "type_name": "double",
-        "line": 496,
+        "line": 822,
         "default_value": "param_set_timeout.seconds()",
         "description": "Timeout for a single PARAM_SET retry (seconds)."
       },
       {
         "name": "param_list_timeout",
         "type_name": "double",
-        "line": 508,
+        "line": 834,
         "default_value": "param_list_timeout.seconds()",
         "description": "Timeout waiting for a full parameter list pull (seconds)."
       },
       {
         "name": "param_retries",
         "type_name": "",
-        "line": 513,
+        "line": 839,
         "default_value": "param_retries_count",
         "description": "Number of retries before reporting a parameter operation as failed."
+      },
+      {
+        "name": "param_ext",
+        "type_name": "bool",
+        "line": 845,
+        "default_value": "true",
+        "description": "Use the extended parameter protocol (PARAM_EXT_*) if the device answers to it."
       }
     ],
     "mavlink_subscriptions": [
@@ -1596,18 +1603,72 @@
         "message_name": "PARAM_VALUE",
         "msg_id_expr": "mavlink::common::msg::PARAM_VALUE::MSG_ID",
         "dialect": "common",
-        "line": 593,
+        "line": 944,
         "msg_id": 22
+      },
+      {
+        "handler": "handle_param_ext_value",
+        "message_type": "mavlink::common::msg::PARAM_EXT_VALUE",
+        "message_name": "PARAM_EXT_VALUE",
+        "msg_id_expr": "mavlink::common::msg::PARAM_EXT_VALUE::MSG_ID",
+        "dialect": "common",
+        "line": 1008,
+        "msg_id": 322
+      },
+      {
+        "handler": "handle_param_ext_ack",
+        "message_type": "mavlink::common::msg::PARAM_EXT_ACK",
+        "message_name": "PARAM_EXT_ACK",
+        "msg_id_expr": "mavlink::common::msg::PARAM_EXT_ACK::MSG_ID",
+        "dialect": "common",
+        "line": 1030,
+        "msg_id": 324
+      },
+      {
+        "handler": "handle_param_error",
+        "message_type": "mavlink::common::msg::PARAM_ERROR",
+        "message_name": "PARAM_ERROR",
+        "msg_id_expr": "mavlink::common::msg::PARAM_ERROR::MSG_ID",
+        "dialect": "common",
+        "line": 1086,
+        "msg_id": 345
       }
     ],
     "mavlink_publications": [
+      {
+        "argument": "msg",
+        "message_type": "mavlink::common::msg::PARAM_EXT_REQUEST_LIST",
+        "message_name": "PARAM_EXT_REQUEST_LIST",
+        "msg_id_expr": "mavlink::common::msg::PARAM_EXT_REQUEST_LIST::MSG_ID",
+        "dialect": "common",
+        "line": 1299,
+        "msg_id": 321
+      },
+      {
+        "argument": "msg",
+        "message_type": "mavlink::common::msg::PARAM_EXT_REQUEST_READ",
+        "message_name": "PARAM_EXT_REQUEST_READ",
+        "msg_id_expr": "mavlink::common::msg::PARAM_EXT_REQUEST_READ::MSG_ID",
+        "dialect": "common",
+        "line": 1327,
+        "msg_id": 320
+      },
+      {
+        "argument": "msg",
+        "message_type": "mavlink::common::msg::PARAM_EXT_SET",
+        "message_name": "PARAM_EXT_SET",
+        "msg_id_expr": "mavlink::common::msg::PARAM_EXT_SET::MSG_ID",
+        "dialect": "common",
+        "line": 1356,
+        "msg_id": 323
+      },
       {
         "argument": "msg",
         "message_type": "mavlink::common::msg::PARAM_REQUEST_LIST",
         "message_name": "PARAM_REQUEST_LIST",
         "msg_id_expr": "mavlink::common::msg::PARAM_REQUEST_LIST::MSG_ID",
         "dialect": "common",
-        "line": 738,
+        "line": 1308,
         "msg_id": 21
       },
       {
@@ -1616,7 +1677,7 @@
         "message_name": "PARAM_REQUEST_READ",
         "msg_id_expr": "mavlink::common::msg::PARAM_REQUEST_READ::MSG_ID",
         "dialect": "common",
-        "line": 755,
+        "line": 1339,
         "msg_id": 20
       },
       {
@@ -1625,7 +1686,7 @@
         "message_name": "PARAM_SET",
         "msg_id_expr": "mavlink::common::msg::PARAM_SET::MSG_ID",
         "dialect": "common",
-        "line": 773,
+        "line": 1371,
         "msg_id": 23
       }
     ]
@@ -2626,7 +2687,7 @@
         "message_name": "STATUSTEXT",
         "msg_id_expr": "mavlink::common::msg::STATUSTEXT::MSG_ID",
         "dialect": "common",
-        "line": 1150,
+        "line": 1151,
         "msg_id": 253
       },
       {
@@ -2635,7 +2696,7 @@
         "message_name": "EVENT",
         "msg_id_expr": "mavlink::common::msg::EVENT::MSG_ID",
         "dialect": "common",
-        "line": 1166,
+        "line": 1167,
         "msg_id": 410
       },
       {
@@ -2644,7 +2705,7 @@
         "message_name": "MEMINFO",
         "msg_id_expr": "mavlink::ardupilotmega::msg::MEMINFO::MSG_ID",
         "dialect": "ardupilotmega",
-        "line": 1187,
+        "line": 1188,
         "msg_id": 152
       },
       {
@@ -2653,7 +2714,7 @@
         "message_name": "HWSTATUS",
         "msg_id_expr": "mavlink::ardupilotmega::msg::HWSTATUS::MSG_ID",
         "dialect": "ardupilotmega",
-        "line": 1195,
+        "line": 1196,
         "msg_id": 165
       },
       {
@@ -2662,7 +2723,7 @@
         "message_name": "AUTOPILOT_VERSION",
         "msg_id_expr": "mavlink::standard::msg::AUTOPILOT_VERSION::MSG_ID",
         "dialect": "standard",
-        "line": 1203,
+        "line": 1204,
         "msg_id": 148
       },
       {
@@ -2680,7 +2741,7 @@
         "message_name": "BATTERY_STATUS",
         "msg_id_expr": "mavlink::common::msg::BATTERY_STATUS::MSG_ID",
         "dialect": "common",
-        "line": 1246,
+        "line": 1247,
         "msg_id": 147
       },
       {
@@ -2689,7 +2750,7 @@
         "message_name": "ESTIMATOR_STATUS",
         "msg_id_expr": "mavlink::common::msg::ESTIMATOR_STATUS::MSG_ID",
         "dialect": "common",
-        "line": 1374,
+        "line": 1376,
         "msg_id": 230
       }
     ],
@@ -2700,7 +2761,7 @@
         "message_name": "HEARTBEAT",
         "msg_id_expr": "mavlink::minimal::msg::HEARTBEAT::MSG_ID",
         "dialect": "minimal",
-        "line": 1442,
+        "line": 1444,
         "msg_id": 0
       },
       {
@@ -2709,7 +2770,7 @@
         "message_name": "REQUEST_DATA_STREAM",
         "msg_id_expr": "mavlink::common::msg::REQUEST_DATA_STREAM::MSG_ID",
         "dialect": "common",
-        "line": 1567,
+        "line": 1569,
         "msg_id": 66
       },
       {
@@ -2718,7 +2779,7 @@
         "message_name": "SET_MODE",
         "msg_id_expr": "mavlink::common::msg::SET_MODE::MSG_ID",
         "dialect": "common",
-        "line": 1655,
+        "line": 1657,
         "msg_id": 11
       },
       {
@@ -2727,7 +2788,7 @@
         "message_name": "STATUSTEXT",
         "msg_id_expr": "mavlink::common::msg::STATUSTEXT::MSG_ID",
         "dialect": "common",
-        "line": 1551,
+        "line": 1553,
         "msg_id": 253
       }
     ]

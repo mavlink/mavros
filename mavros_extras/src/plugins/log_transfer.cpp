@@ -94,7 +94,7 @@ private:
     msg.id = le.id;
     msg.num_logs = le.num_logs;
     msg.last_log_num = le.last_log_num;
-    msg.time_utc = rclcpp::Time(le.time_utc);
+    msg.time_utc.sec = le.time_utc;
     msg.size = le.size;
 
     log_entry_pub->publish(msg);
