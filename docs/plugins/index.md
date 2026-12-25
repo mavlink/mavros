@@ -21,7 +21,7 @@ messages it subscribes to and publishes.
 | [`local_position`](std/local_position.md) | Local position plugin. | 7 | — | — | — | 3/0 |
 | [`manual_control`](std/manual_control.md) | Manual Control plugin | 1 | 1 | — | — | 1/1 |
 | [`nav_controller_output`](std/nav_controller_output.md) | nav controller output plugin. | 1 | — | — | — | 1/0 |
-| [`param`](std/param.md) | Parameter manipulation plugin | 2 | — | 8 | — | 1/3 |
+| [`param`](std/param.md) | Parameter manipulation plugin | 2 | — | 8 | — | 4/6 |
 | [`rallypoint`](std/rallypoint.md) | Rallypoint manipulation plugin | 1 | — | 3 | — | 6/10 |
 | [`rc_io`](std/rc_io.md) | RC IO plugin | 2 | 1 | — | — | 3/1 |
 | [`setpoint_accel`](std/setpoint_accel.md) | Setpoint acceleration/force plugin | — | 1 | — | — | 0/1 |
