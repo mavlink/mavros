@@ -6,6 +6,7 @@ import shutil
 from unittest.mock import MagicMock, patch
 
 import pytest
+from mavros_msgs.msg import ParamEvent
 from rclpy.parameter import Parameter
 
 import mavros.cmd.param as param_module
@@ -78,6 +79,110 @@ def test_set_not_a_number(mav, values):
 
     assert isinstance(ret.exception, ValueError)
     values.assert_not_called()
+
+
+def make_event(name, value):
+    return ParamEvent(
+        param_id=name, value=Parameter(name, value=value).to_parameter_msg().value
+    )
+
+
+def test_watch_all_events(mav, no_wait):
+    no_wait(param_module)
+    events = (("EKF_STATUS", 1), ("SYSID_THISMAV", 2), ("STRING_PARAM", "hello"))
+
+    def subscribe(callback):
+        for name, value in events:
+            callback(make_event(name, value))
+
+    mav.client.param.subscribe_events.side_effect = subscribe
+
+    ret = mav("param", "watch")
+
+    assert ret.exit_code == 0, ret.output
+    assert ret.output == "EKF_STATUS 1\nSYSID_THISMAV 2\nSTRING_PARAM hello\n"
+    mav.client.param.subscribe_events.assert_called_once()
+    mav.client.param.call_pull.assert_not_called()
+    mav.client.param.cli_set.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "patterns, events, expected",
+    [
+        (
+            ("EKF_*",),
+            [
+                ("EKF_STATUS", 1),
+                ("SYSID_THISMAV", 2),
+                ("EKF_RATE", 3.5),
+                ("EKF2_RATE", 4.0),
+            ],
+            "EKF_STATUS 1\nEKF_RATE 3.5\n",
+        ),
+        (
+            ("EKF_*", "*_RATE"),
+            [
+                ("EKF_STATUS", 1),
+                ("EKF_RATE", 3.5),
+                ("SYSID_RATE", 50),
+                ("OTHER", 0),
+            ],
+            "EKF_STATUS 1\nEKF_RATE 3.5\nSYSID_RATE 50\n",
+        ),
+        (
+            ("EKF_?ATE", "SYSID_*"),
+            [("EKF_RATE", 3.5), ("SYSID_THISMAV", 1), ("EKF_STATUS", 0)],
+            "EKF_RATE 3.5\nSYSID_THISMAV 1\n",
+        ),
+        (("NOPE_*",), [("EKF_STATUS", 1)], ""),
+        (
+            ("SYSID_THISMAV",),
+            [("SYSID_THISMAV", 1), ("SYSID_THISMAV2", 2)],
+            "SYSID_THISMAV 1\n",
+        ),
+    ],
+)
+def test_watch_patterns(mav, no_wait, patterns, events, expected):
+    no_wait(param_module)
+
+    def subscribe(callback):
+        for name, value in events:
+            callback(make_event(name, value))
+
+    mav.client.param.subscribe_events.side_effect = subscribe
+
+    ret = mav("param", "watch", *patterns)
+
+    assert ret.exit_code == 0, ret.output
+    assert ret.output == expected
+    mav.client.param.call_pull.assert_not_called()
+    mav.client.param.cli_set.assert_not_called()
+
+
+def test_help_lists_watch(mav):
+    ret = mav("param", "watch", "--help")
+
+    assert ret.exit_code == 0, ret.output
+    assert "PATTERN" in ret.output
+
+    ret = mav("param", "--help")
+
+    assert ret.exit_code == 0, ret.output
+    assert "watch" in ret.output
+
+
+def test_watch_ctrl_c_exits_cleanly(mav, monkeypatch):
+    class InterruptEvent:
+        def wait(self):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(param_module.threading, "Event", InterruptEvent)
+
+    ret = mav("param", "watch")
+
+    assert ret.exit_code == 0, ret.output
+    assert "Aborted" not in ret.output
+    mav.client.param.call_pull.assert_not_called()
 
 
 @pytest.mark.parametrize(
