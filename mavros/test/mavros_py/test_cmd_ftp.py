@@ -137,6 +137,21 @@ def test_path_commands(mav, pwd_file, command, method):
     assert mav("ftp", command).exit_code == 2
 
 
+@pytest.mark.parametrize("command", ["mv", "rename"])
+def test_mv(mav, pwd_file, command):
+    pwd_file.write_text("/fs")
+
+    assert mav("ftp", command, "a", "/b/c").exit_code == 0
+    mav.client.ftp.rename.assert_called_once_with("/fs/a", "/b/c")
+
+    # both paths are required
+    assert mav("ftp", command, "a").exit_code == 2
+
+
+def test_mv_is_listed_with_its_alias(mav):
+    assert "mv (rename)" in mav("ftp", "--help").output
+
+
 def test_reset(mav):
     assert mav("ftp", "reset").exit_code == 0
     mav.client.ftp.reset_server.assert_called_once_with()

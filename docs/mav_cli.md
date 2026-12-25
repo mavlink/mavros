@@ -70,6 +70,7 @@ Simple MAVLink FTP client.
 - `ls [PATH]` - list directory.
 - `cat PATH` - print a file.
 - `rm PATH` - remove a file.
+- `mv OLD NEW` - rename a file or a directory (alias: `rename`).
 - `reset` - reset the FTP session.
 - `mkdir PATH` - create a directory.
 - `rmdir PATH` - remove a directory.
