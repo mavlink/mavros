@@ -119,6 +119,9 @@ public:
   {
   }
 
+  /**
+   * Set value from PARAM_VALUE, byte-wise encoding (PX4).
+   */
   void set_value(mavlink::common::msg::PARAM_VALUE & pmsg)
   {
     mavlink::mavlink_param_union_t uv;
@@ -184,7 +187,7 @@ public:
   }
 
   /**
-   * Variation of set_value with quirks for ArduPilotMega
+   * Set value from PARAM_VALUE, C-cast encoding (ArduPilot).
    */
   void set_value_apm_quirk(mavlink::common::msg::PARAM_VALUE & pmsg)
   {
@@ -239,7 +242,7 @@ public:
     }
   }
 
-  //! Make PARAM_SET message. Set target ids manually!
+  //! Make PARAM_SET message, byte-wise encoding. Set target ids manually!
   PARAM_SET to_param_set() const
   {
     mavlink::mavlink_param_union_t uv{};
@@ -286,7 +289,7 @@ public:
     return ret;
   }
 
-  //! Make PARAM_SET message. Set target ids manually!
+  //! Make PARAM_SET message, C-cast encoding. Set target ids manually!
   PARAM_SET to_param_set_apm_qurk() const
   {
     PARAM_SET ret{};
@@ -722,7 +725,7 @@ public:
  * Implements the
  * [MAVLink Parameter Protocol](https://mavlink.io/en/services/parameter.html)
  * and the
- * [Extended Parameter Protocol](https://mavlink.io/en/services/param_ext.html).
+ * [Extended Parameter Protocol](https://mavlink.io/en/services/parameter_ext.html).
  *
  * Parameters of both protocols are in one list. The classic list is pulled
  * first, then the extended one. A parameter that the device serves by both
@@ -732,6 +735,14 @@ public:
  * MAVLink has no capability flag for the extended protocol, so the plugin
  * asks for the extended list once per connection, and uses the protocol
  * if the device answers.
+ *
+ * The [encoding](https://mavlink.io/en/services/parameter.html#parameter-encoding)
+ * of the values of the classic protocol comes from the capability flags
+ * `PARAM_ENCODE_BYTEWISE` and `PARAM_ENCODE_C_CAST`. For a device that
+ * sets none of them, it is C-cast for ArduPilot and byte-wise for others.
+ *
+ * `PARAM_ERROR` fails a set without waiting for the timeout, and skips
+ * an index that the device can not read while the list is pulled.
  */
 class ParamPlugin : public plugin::Plugin
 {
@@ -857,6 +868,7 @@ public:
       make_handler(&ParamPlugin::handle_param_value),
       make_handler(&ParamPlugin::handle_param_ext_value),
       make_handler(&ParamPlugin::handle_param_ext_ack),
+      make_handler(&ParamPlugin::handle_param_error),
     };
   }
 
@@ -944,7 +956,7 @@ private:
         // the device serves it by the classic protocol too: use that one
         p.extended = false;
         p.ext_type = 0;
-        if (uas->is_ardupilotmega()) {
+        if (use_c_cast_encoding()) {
           p.set_value_apm_quirk(pmsg);
         } else {
           p.set_value(pmsg);
@@ -1069,6 +1081,77 @@ private:
     if (opt && !opt->completed.exchange(true)) {
       opt->promise.set_value({accepted, p ? *p : opt->param, reason});
     }
+  }
+
+  void handle_param_error(
+    const mavlink::mavlink_message_t * msg [[maybe_unused]],
+    mavlink::common::msg::PARAM_ERROR & perr,
+    plugin::filter::SystemAndOk filter [[maybe_unused]])
+  {
+    lock_guard lock(mutex);
+
+    // it answers to the request of one system
+    if (!uas->is_addressed_to_us(perr.target_system, perr.target_component)) {
+      return;
+    }
+
+    auto lg = get_logger();
+    auto reason = param_error_str(perr.error);
+    const bool is_requested_idx = !list_ext && param_state == PR::RXPARAM_TIMEDOUT &&
+      !parameters_missing_idx.empty() && perr.param_index == parameters_missing_idx.front();
+
+    if (param_state == PR::TXPARAM && perr.param_index == -1) {
+      auto param_id = mavlink::to_string(perr.param_id);
+      auto set_it = set_parameters.find(param_id);
+      if (set_it == set_parameters.end() || set_it->second->param.extended) {
+        return;
+      }
+
+      RCLCPP_WARN(lg, "PR: Param %s set rejected: %s", param_id.c_str(), reason);
+      // no reason to send it again
+      if (!set_it->second->completed.exchange(true)) {
+        set_it->second->promise.set_value({false, set_it->second->param, reason});
+      }
+
+    } else if (is_requested_idx) {
+      RCLCPP_WARN(lg, "PR: request param #%d rejected: %s", perr.param_index, reason);
+      skip_missing_param();
+    }
+  }
+
+  static const char * param_error_str(uint8_t error)
+  {
+    using PE = mavlink::common::MAV_PARAM_ERROR;
+
+    switch (error) {
+      case enum_value(PE::DOES_NOT_EXIST): return "Parameter does not exist";
+      case enum_value(PE::VALUE_OUT_OF_RANGE): return "Value is out of range";
+      case enum_value(PE::PERMISSION_DENIED): return "Permission denied";
+      case enum_value(PE::COMPONENT_NOT_FOUND): return "Component not found";
+      case enum_value(PE::READ_ONLY): return "Parameter is read-only";
+      case enum_value(PE::TYPE_UNSUPPORTED): return "Parameter type is not supported";
+      case enum_value(PE::TYPE_MISMATCH): return "Parameter type does not match";
+      case enum_value(PE::READ_FAIL): return "Reading of the parameter failed";
+      default: return "Parameter protocol error";
+    }
+  }
+
+  /**
+   * Encoding of the values in PARAM_VALUE and PARAM_SET.
+   *
+   * The device says it by a capability flag. One that sets none of them
+   * (or both) is known by its type: ArduPilot uses C-cast, others byte-wise.
+   */
+  bool use_c_cast_encoding()
+  {
+    const bool c_cast = uas->has_capability(uas::MAV_CAP::PARAM_ENCODE_C_CAST);
+    const bool bytewise = uas->has_capability(uas::MAV_CAP::PARAM_ENCODE_BYTEWISE);
+
+    if (c_cast != bytewise) {
+      return c_cast;
+    }
+
+    return uas->is_ardupilotmega();
   }
 
   /* -*- common parts of the message handlers -*- */
@@ -1276,7 +1359,7 @@ private:
 
     // GCC 4.8 can't type out lambda return
     auto ps = ([this, &param]() -> mavlink::common::msg::PARAM_SET {
-        if (uas->is_ardupilotmega()) {
+        if (use_c_cast_encoding()) {
           return param.to_param_set_apm_qurk();
         } else {
           return param.to_param_set();
@@ -1447,23 +1530,7 @@ private:
 
       } else {
         RCLCPP_ERROR(lg, "PR: request param #%u completely missing.", first_miss_idx);
-        parameters_missing_idx.pop_front();
-        if (!parameters_missing_idx.empty()) {
-          restart_timeout_timer();
-          param_rx_retries = param_retries_count;
-          first_miss_idx = parameters_missing_idx.front();
-
-          RCLCPP_WARN(
-            lg, "PR: %zu params still missing, trying to request next: #%u",
-            parameters_missing_idx.size(), first_miss_idx);
-          param_request_read("", first_miss_idx);
-        } else {
-          ssize_t missed = list_missed();
-          RCLCPP_WARN(
-            lg, "PR: %s list received, but %zd parameters are missed",
-            list_name(), missed);
-          finish_list(true);
-        }
+        skip_missing_param();
       }
 
     } else if (param_state == PR::TXPARAM) {
@@ -1500,6 +1567,30 @@ private:
 
     } else {
       RCLCPP_DEBUG(lg, "PR: timeout in IDLE!");
+    }
+  }
+
+  //! Give up the first missing index of the list, go to the next one
+  void skip_missing_param()
+  {
+    auto lg = get_logger();
+
+    parameters_missing_idx.pop_front();
+    if (!parameters_missing_idx.empty()) {
+      restart_timeout_timer();
+      param_rx_retries = param_retries_count;
+      uint16_t first_miss_idx = parameters_missing_idx.front();
+
+      RCLCPP_WARN(
+        lg, "PR: %zu params still missing, trying to request next: #%u",
+        parameters_missing_idx.size(), first_miss_idx);
+      param_request_read("", first_miss_idx);
+    } else {
+      ssize_t missed = list_missed();
+      RCLCPP_WARN(
+        lg, "PR: %s list received, but %zd parameters are missed",
+        list_name(), missed);
+      finish_list(true);
     }
   }
 

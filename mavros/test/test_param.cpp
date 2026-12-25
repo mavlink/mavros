@@ -38,6 +38,8 @@ using mavros::utils::enum_value;
 using mavlink::common::MAV_PARAM_EXT_TYPE;
 using mavlink::common::MAV_PARAM_TYPE;
 using mavlink::common::PARAM_ACK;
+using mavlink::common::MAV_PARAM_ERROR;
+using mavlink::common::msg::PARAM_ERROR;
 using mavlink::common::msg::PARAM_EXT_ACK;
 using mavlink::common::msg::PARAM_EXT_REQUEST_LIST;
 using mavlink::common::msg::PARAM_EXT_REQUEST_READ;
@@ -208,6 +210,29 @@ public:
     mmsg.compid = 1;
     mmsg.msgid = PARAM_EXT_ACK::MSG_ID;
     return mmsg;
+  }
+
+  //! Error addressed to the UAS; param_index -1: param_id is the identifier
+  mavlink::mavlink_message_t fcu_param_error(
+    const std::string & id, int16_t index, MAV_PARAM_ERROR error, uint8_t target_system)
+  {
+    PARAM_ERROR perr{};
+    perr.target_system = target_system;
+    perr.target_component = uas->get_component_id();
+    mavlink::set_string(perr.param_id, id.c_str());
+    perr.param_index = index;
+    perr.error = enum_value(error);
+    auto mmsg = convert_message(perr);
+    mmsg.sysid = 1;
+    mmsg.compid = 1;
+    mmsg.msgid = PARAM_ERROR::MSG_ID;
+    return mmsg;
+  }
+
+  void set_autopilot(mavlink::minimal::MAV_AUTOPILOT autopilot)
+  {
+    uas->update_heartbeat(
+      enum_value(mavlink::minimal::MAV_TYPE::QUADROTOR), enum_value(autopilot), 0);
   }
 
   rcl_interfaces::msg::ParameterValue get_parameter(const std::string & name)
@@ -1161,6 +1186,130 @@ TEST_F(ParamFlowTest, set_classic_param_rejects_string)
   EXPECT_EQ(res->results[0].reason, "string value can not be sent by the parameter protocol");
   EXPECT_EQ(wait_requests(PARAM_SET::MSG_ID, 0).size(), 0u);
   EXPECT_EQ(wait_requests(PARAM_EXT_SET::MSG_ID, 0).size(), 0u);
+}
+
+// Encoding of the values comes from the capability flags of the device,
+// and from its type if it sets none of them.
+TEST_F(ParamFlowTest, encoding_by_capability_flags)
+{
+  using mavlink::minimal::MAV_AUTOPILOT;
+  using mavros::uas::MAV_CAP;
+
+  const int int32 = enum_value(MAV_PARAM_TYPE::INT32);
+  auto set_client = client->create_client<ParamSetV2>("/test_mavros_uas/param/set");
+  ASSERT_TRUE(set_client->wait_for_service(5s));
+
+  // 42 goes as 42.0f by C-cast, and as the bytes of the integer else
+  auto check = [&](const std::string & id, bool c_cast) {
+      const float wire = c_cast ? 42.0f : union_float_from_int(int32, 42);
+
+      {
+        std::lock_guard<std::mutex> lock(requests_mutex);
+        out->clear();
+      }
+      auto req = std::make_shared<ParamSetV2::Request>();
+      req->param_id = id;
+      req->force_set = true;
+      req->value.type = rcl_interfaces::msg::ParameterType::PARAMETER_INTEGER;
+      req->value.integer_value = 42;
+      auto future = set_client->async_send_request(req);
+
+      auto sets = wait_requests(PARAM_SET::MSG_ID, 1);
+      ASSERT_EQ(sets.size(), 1u) << id;
+      EXPECT_EQ(decode<PARAM_SET>(sets.front()).param_value, wire) << id;
+
+      inject(fcu_param_value(id, int32, wire, 0, 1));
+      ASSERT_EQ(future.wait_for(5s), std::future_status::ready) << id;
+      EXPECT_TRUE(future.get()->success) << id;
+      EXPECT_EQ(get_parameter(id).integer_value, 42) << id;
+    };
+
+  // no flag: by the type of the autopilot
+  set_autopilot(MAV_AUTOPILOT::PX4);
+  check("PX4", false);
+  set_autopilot(MAV_AUTOPILOT::ARDUPILOTMEGA);
+  check("APM", true);
+
+  // the flag wins
+  uas->update_capabilities(true, enum_value(MAV_CAP::PARAM_ENCODE_BYTEWISE));
+  check("APM_BYTEWISE", false);
+  set_autopilot(MAV_AUTOPILOT::PX4);
+  uas->update_capabilities(true, enum_value(MAV_CAP::PARAM_ENCODE_C_CAST));
+  check("PX4_C_CAST", true);
+  set_autopilot(MAV_AUTOPILOT::GENERIC);
+  check("GENERIC_C_CAST", true);
+
+  // both flags say nothing
+  uas->update_capabilities(
+    true, enum_value(MAV_CAP::PARAM_ENCODE_C_CAST) | enum_value(MAV_CAP::PARAM_ENCODE_BYTEWISE));
+  check("GENERIC_BOTH", false);
+  set_autopilot(MAV_AUTOPILOT::ARDUPILOTMEGA);
+  check("APM_BOTH", true);
+}
+
+// Set flow: PARAM_ERROR fails the set at once, with its reason.
+TEST_F(ParamFlowTest, set_param_error)
+{
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_set_timeout", 5.0));
+  inject(fcu_param_value("A_0", enum_value(MAV_PARAM_TYPE::REAL32), 1.0f, 0, 1));
+
+  auto set_parameters = client->create_client<rcl_interfaces::srv::SetParameters>(
+    "/test_mavros_uas/param/set_parameters");
+  ASSERT_TRUE(set_parameters->wait_for_service(5s));
+  auto req = std::make_shared<rcl_interfaces::srv::SetParameters::Request>();
+  req->parameters.push_back(rclcpp::Parameter("A_0", 2.0).to_parameter_msg());
+  auto future = set_parameters->async_send_request(req);
+  ASSERT_EQ(wait_requests(PARAM_SET::MSG_ID, 1).size(), 1u);
+
+  // errors of other parameters and for other systems are not ours
+  inject(fcu_param_error("A_1", -1, MAV_PARAM_ERROR::READ_ONLY, uas->get_system_id()));
+  inject(fcu_param_error("A_0", -1, MAV_PARAM_ERROR::READ_ONLY, uas->get_system_id() + 1));
+  EXPECT_EQ(future.wait_for(200ms), std::future_status::timeout);
+
+  inject(fcu_param_error("A_0", -1, MAV_PARAM_ERROR::READ_ONLY, uas->get_system_id()));
+  // much sooner than the timeout
+  ASSERT_EQ(future.wait_for(2s), std::future_status::ready);
+  auto res = future.get();
+  ASSERT_NE(res, nullptr);
+  ASSERT_EQ(res->results.size(), 1u);
+  EXPECT_FALSE(res->results[0].successful);
+  EXPECT_EQ(res->results[0].reason, "Parameter is read-only");
+  EXPECT_EQ(wait_requests(PARAM_SET::MSG_ID, 0).size(), 1u);
+  EXPECT_DOUBLE_EQ(get_parameter("A_0").double_value, 1.0);
+}
+
+// Pull: PARAM_ERROR for the requested index moves to the next one without retries.
+TEST_F(ParamFlowTest, pull_param_error_skips_index)
+{
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_ext", false));
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_set_timeout", 0.3));
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_list_timeout", 10.0));
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_retries", 20));
+
+  auto pull_client = client->create_client<ParamPull>("/test_mavros_uas/param/pull");
+  ASSERT_TRUE(pull_client->wait_for_service(5s));
+  auto future = pull_client->async_send_request(std::make_shared<ParamPull::Request>());
+  ASSERT_EQ(wait_requests(PARAM_REQUEST_LIST::MSG_ID, 1).size(), 1u);
+
+  inject(fcu_param_value("A_0", enum_value(MAV_PARAM_TYPE::REAL32), 10.0f, 0, 3));
+  auto reads = wait_requests(PARAM_REQUEST_READ::MSG_ID, 1);
+  ASSERT_EQ(reads.size(), 1u);
+  EXPECT_EQ(decode<PARAM_REQUEST_READ>(reads.front()).param_index, 1);
+
+  // an error of another index changes nothing
+  inject(fcu_param_error("", 2, MAV_PARAM_ERROR::READ_FAIL, uas->get_system_id()));
+  inject(fcu_param_error("", 1, MAV_PARAM_ERROR::READ_FAIL, uas->get_system_id()));
+  reads = wait_requests(PARAM_REQUEST_READ::MSG_ID, 2, 250ms);
+  ASSERT_EQ(reads.size(), 2u);
+  EXPECT_EQ(decode<PARAM_REQUEST_READ>(reads.back()).param_index, 2);
+
+  inject(fcu_param_value("A_2", enum_value(MAV_PARAM_TYPE::REAL32), 30.0f, 2, 3));
+  // 20 retries of 0.3 s would take longer
+  ASSERT_EQ(future.wait_for(2s), std::future_status::ready);
+  auto res = future.get();
+  ASSERT_NE(res, nullptr);
+  EXPECT_TRUE(res->success);
+  EXPECT_EQ(res->param_received, 2u);
 }
 
 }   // namespace uas

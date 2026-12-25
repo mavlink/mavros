@@ -9,7 +9,7 @@
 Implements the
 [MAVLink Parameter Protocol](https://mavlink.io/en/services/parameter.html)
 and the
-[Extended Parameter Protocol](https://mavlink.io/en/services/param_ext.html).
+[Extended Parameter Protocol](https://mavlink.io/en/services/parameter_ext.html).
 
 
 
@@ -23,6 +23,18 @@ are taken from the target component only.
 MAVLink has no capability flag for the extended protocol, so the plugin
 asks for the extended list once per connection, and uses the protocol
 if the device answers.
+
+
+
+The [encoding](https://mavlink.io/en/services/parameter.html#parameter-encoding)
+of the values of the classic protocol comes from the capability flags
+`PARAM_ENCODE_BYTEWISE` and `PARAM_ENCODE_C_CAST`. For a device that
+sets none of them, it is C-cast for ArduPilot and byte-wise for others.
+
+
+
+`PARAM_ERROR` fails a set without waiting for the timeout, and skips
+an index that the device can not read while the list is pulled.
 
 ## Publishers
 - `~/event` [type: [mavros_msgs::msg::ParamEvent](https://docs.ros.org/en/rolling/p/mavros_msgs/msg/ParamEvent.html), qos: [ParameterEventsQoS](../qos.md#parametereventsqos "ParameterEventsQoS QoS profile")] - Parameter change notifications (new/updated/changed).
@@ -56,6 +68,7 @@ if the device answers.
 - [`PARAM_VALUE`](https://mavlink.io/en/messages/common.html#PARAM_VALUE) [handler: handle_param_value, dialect: common, msg_id: 22, id: `mavlink::common::msg::PARAM_VALUE::MSG_ID`]
 - [`PARAM_EXT_VALUE`](https://mavlink.io/en/messages/common.html#PARAM_EXT_VALUE) [handler: handle_param_ext_value, dialect: common, msg_id: 322, id: `mavlink::common::msg::PARAM_EXT_VALUE::MSG_ID`]
 - [`PARAM_EXT_ACK`](https://mavlink.io/en/messages/common.html#PARAM_EXT_ACK) [handler: handle_param_ext_ack, dialect: common, msg_id: 324, id: `mavlink::common::msg::PARAM_EXT_ACK::MSG_ID`]
+- [`PARAM_ERROR`](https://mavlink.io/en/messages/common.html#PARAM_ERROR) [handler: handle_param_error, dialect: common, msg_id: 345, id: `mavlink::common::msg::PARAM_ERROR::MSG_ID`]
 
 
 ## MAVLink Publications
