@@ -141,6 +141,18 @@ def remove(ctx, client, path):
     client.ftp.unlink(str(path))
 
 
+@ftp.command("mv", aliases=["rename"])
+@click.argument("old_path", type=click.Path(exists=False), nargs=1, required=True)
+@click.argument("new_path", type=click.Path(exists=False), nargs=1, required=True)
+@pass_client
+@click.pass_context
+def move(ctx, client, old_path, new_path):
+    """Rename file or directory."""
+    old_path = resolve_path(old_path)
+    new_path = resolve_path(new_path)
+    client.ftp.rename(str(old_path), str(new_path))
+
+
 @ftp.command()
 @pass_client
 def reset(client):

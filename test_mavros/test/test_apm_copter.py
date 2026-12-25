@@ -553,6 +553,16 @@ def test_ftp_mav_tool(flight, ftp_dir, tmp_path):
     code, out = _mav(flight, tmp_path, 'ftp', 'verify', 'local.bin', remote)
     assert (code, out) == (1, b'local.bin: FAULT\n')
 
+    renamed = ftp_dir.remote / 'renamed.bin'
+    code, out = _mav(flight, tmp_path, 'ftp', 'mv', remote, renamed)
+    assert code == 0, out
+    assert not (ftp_dir.local / 'remote.bin').exists()
+    assert (ftp_dir.local / 'renamed.bin').read_bytes() == FTP_DATA
+
+    code, out = _mav(flight, tmp_path, 'ftp', 'rename', renamed, remote)
+    assert code == 0, out
+    assert (ftp_dir.local / 'remote.bin').read_bytes() == FTP_DATA
+
     code, out = _mav(flight, tmp_path, 'ftp', 'rm', remote)
     assert code == 0, out
     assert not (ftp_dir.local / 'remote.bin').exists()
