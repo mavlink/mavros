@@ -7,11 +7,17 @@
 # https://github.com/mavlink/mavros/tree/master/LICENSE.md
 """mav param command."""
 
+import fnmatch
+import os
+import sys
+import threading
 import typing
 
 import click
+from mavros_msgs.msg import ParamEvent
 
 from ..param import MavProxyParam, MissionPlannerParam, ParamFile, QGroundControlParam
+from ..utils import parameter_from_parameter_value
 from . import CliClient, cli, pass_client
 from .utils import apply_options
 
@@ -133,6 +139,55 @@ def get(client, param_id):
     """Print one parameter value."""
     # XXX(vooon): ineffecient
     click.echo(f"{client.param.values[param_id].value}")
+
+
+@param.command()
+@click.argument("patterns", nargs=-1, metavar="PATTERN")
+@pass_client
+def watch(client, patterns):
+    """Watch parameter changes."""
+    done_evt = threading.Event()
+    errors: typing.List[Exception] = []
+
+    def event_cb(msg: ParamEvent):
+        if done_evt.is_set():
+            return
+
+        if patterns and not any(
+            fnmatch.fnmatchcase(msg.param_id, pattern) for pattern in patterns
+        ):
+            return
+
+        # runs in the spinner thread: an exception there would end
+        # that thread, and leave the command waiting forever
+        try:
+            value = parameter_from_parameter_value(msg.param_id, msg.value)
+            click.echo(f"{msg.param_id} {value.value}")
+        except Exception as ex:
+            errors.append(ex)
+            done_evt.set()
+
+    client.param.subscribe_events(event_cb)
+
+    try:
+        done_evt.wait()
+    except KeyboardInterrupt:
+        return
+
+    if not errors:
+        return
+
+    error = errors[0]
+    if isinstance(error, BrokenPipeError):
+        # the reader of the output is gone, as in `mav param watch | head -1`.
+        # Give the interpreter something to flush at exit.
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except (OSError, ValueError):
+            pass
+        return
+
+    raise error
 
 
 @param.command()

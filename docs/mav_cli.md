@@ -53,6 +53,7 @@ Manipulate parameters of the MAVLink device.
   [extended parameter protocol](plugins/std/param.md) are left out, and their names are printed.
 - `get PARAM_ID` - print a single parameter value.
 - `set PARAM_ID VALUE` - set a single parameter value. The value of a string parameter is taken as text.
+- `watch [PATTERN...]` - watch parameter events until Ctrl-C (fnmatch patterns, e.g. `EKF_*`).
 
 ### `mav mission` (`mav wp`)
 
