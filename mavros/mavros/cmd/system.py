@@ -209,14 +209,14 @@ def _echo_vehicle_info(vehicle: VehicleInfo):
     type=click.IntRange(0, 255),
     default=None,
     metavar="ID",
-    help="System ID (0 for the current target).",
+    help="System ID, the current target by default.",
 )
 @click.option(
     "--component-id",
     type=click.IntRange(0, 255),
     default=None,
     metavar="ID",
-    help="Component ID (0 for the current target).",
+    help="Component ID, with --system-id only. The autopilot (1) by default.",
 )
 @pass_client
 @click.pass_context
@@ -227,15 +227,25 @@ def vehicle_info(ctx, client, all_vehicles, system_id, component_id):
             "--all cannot be combined with --system-id or --component-id"
         )
 
+    # the service takes the current target only when both ids are 0,
+    # a single id would ask for a vehicle that does not exist
+    if not system_id:
+        if component_id:
+            raise click.UsageError("--component-id needs --system-id")
+        system_id = component_id = 0
+    elif component_id is None:
+        component_id = 1  # MAV_COMP_ID_AUTOPILOT1
+
     req = VehicleInfoGet.Request(
-        sysid=0 if system_id is None else system_id,
-        compid=0 if component_id is None else component_id,
-        get_all=all_vehicles,
+        sysid=system_id, compid=component_id, get_all=all_vehicles
     )
     ret = client.system.cli_get_vehicle_info.call(req)
 
     if not ret.success or not ret.vehicles:
-        fault_echo(ctx, "Request failed. Check mavros logs")
+        if system_id:
+            fault_echo(ctx, f"Vehicle {system_id}.{component_id} is not known")
+        else:
+            fault_echo(ctx, "No vehicle information yet")
 
     for index, vehicle in enumerate(ret.vehicles):
         if index:

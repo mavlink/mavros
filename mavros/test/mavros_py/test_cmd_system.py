@@ -293,7 +293,45 @@ def test_vehicle_info_failure(mav, response):
     ret = mav("sys", "vehicle-info")
 
     assert ret.exit_code == 1
-    assert "Request failed. Check mavros logs" in ret.output
+    assert "No vehicle information yet" in ret.output
+
+
+def test_vehicle_info_unknown_vehicle(mav):
+    cli = mav.client.system.cli_get_vehicle_info
+    cli.call.return_value = VehicleInfoGet.Response(success=False)
+
+    ret = mav("sys", "vehicle-info", "--system-id", "9", "--component-id", "8")
+
+    assert ret.exit_code == 1
+    assert "Vehicle 9.8 is not known" in ret.output
+
+
+def test_vehicle_info_system_id_only(mav):
+    # the service takes the target only for 0.0: 2.0 would not be found
+    cli = mav.client.system.cli_get_vehicle_info
+    cli.call.return_value = VehicleInfoGet.Response(
+        success=True, vehicles=[make_vehicle(2, 1)]
+    )
+
+    ret = mav("sys", "vehicle-info", "--system-id", "2")
+
+    assert ret.exit_code == 0, ret.output
+    cli.call.assert_called_once_with(
+        VehicleInfoGet.Request(sysid=2, compid=1, get_all=False)
+    )
+
+
+@pytest.mark.parametrize(
+    "args", [("--component-id", "1"), ("--system-id", "0", "--component-id", "1")]
+)
+def test_vehicle_info_component_id_needs_system_id(mav, args):
+    cli = mav.client.system.cli_get_vehicle_info
+
+    ret = mav("sys", "vehicle-info", *args)
+
+    assert ret.exit_code == 2
+    assert "--component-id needs --system-id" in ret.output
+    cli.call.assert_not_called()
 
 
 def test_vehicle_info_help(mav):
