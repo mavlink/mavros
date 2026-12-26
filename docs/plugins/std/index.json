@@ -1449,12 +1449,12 @@
     "class_name": "mavros::std_plugins::ParamPlugin",
     "namespace": "mavros::std_plugins",
     "brief": "Parameter manipulation plugin",
-    "description": "Implements the\n[MAVLink Parameter Protocol](https://mavlink.io/en/services/parameter.html)\nand the\n[Extended Parameter Protocol](https://mavlink.io/en/services/parameter_ext.html).\n\n\n\nParameters of both protocols are in one list. The classic list is pulled\nfirst, then the extended one. A parameter that the device serves by both\nprotocols is read and written by the classic one. Extended parameters\nare taken from the target component only.\n\n\n\nMAVLink has no capability flag for the extended protocol, so the plugin\nasks for the extended list once per connection, and uses the protocol\nif the device answers.\n\n\n\nThe [encoding](https://mavlink.io/en/services/parameter.html#parameter-encoding)\nof the values of the classic protocol comes from the capability flags\n`PARAM_ENCODE_BYTEWISE` and `PARAM_ENCODE_C_CAST`. For a device that\nsets none of them, it is C-cast for ArduPilot and byte-wise for others.\n\n\n\n`PARAM_ERROR` fails a set without waiting for the timeout, and skips\nan index that the device can not read while the list is pulled.",
+    "description": "Implements the\n[MAVLink Parameter Protocol](https://mavlink.io/en/services/parameter.html)\nand the\n[Extended Parameter Protocol](https://mavlink.io/en/services/parameter_ext.html).\n\n\n\nParameters of both protocols are in one list. The classic list is pulled\nfirst, then the extended one. A parameter that the device serves by both\nprotocols is read and written by the classic one. Extended parameters\nare taken from the target component only.\n\n\n\nMAVLink has no capability flag for the extended protocol, so the plugin\nasks for the extended list once per connection, and uses the protocol\nif the device answers.\n\n\n\nThe [encoding](https://mavlink.io/en/services/parameter.html#parameter-encoding)\nof the values of the classic protocol comes from the capability flags\n`PARAM_ENCODE_BYTEWISE` and `PARAM_ENCODE_C_CAST`. For a device that\nsets none of them, it is C-cast for ArduPilot and byte-wise for others.\n\n\n\n`PARAM_ERROR` fails a set without waiting for the timeout, and skips\nan index that the device can not read while the list is pulled.\n\n\n\nThe list is pulled 10 seconds after the connection, `param_auto_pull`\nswitches that off. An autopilot may slow its telemetry down while it\nstreams the list (ArduPilot: by four times), which lasts for tens of\nseconds on a slow link. A paced pull (`param_pull_interval`) reads the\nclassic parameters one by one instead, at most four requests at a time,\nand leaves the telemetry at its rate. On a fast link it takes much\nlonger than the list.",
     "publishers": [
       {
         "name": "~/event",
         "type_name": "mavros_msgs::msg::ParamEvent",
-        "line": 771,
+        "line": 780,
         "description": "Parameter change notifications (new/updated/changed).",
         "qos": {
           "kind": "named",
@@ -1465,7 +1465,7 @@
       {
         "name": "PSN::events",
         "type_name": "rcl_interfaces::msg::ParameterEvent",
-        "line": 773,
+        "line": 782,
         "description": "Standard ROS parameter events (on /parameter_events).",
         "qos": {
           "kind": "named",
@@ -1479,7 +1479,7 @@
       {
         "name": "~/pull",
         "type_name": "mavros_msgs::srv::ParamPull",
-        "line": 782,
+        "line": 791,
         "description": "Custom parameter services Fetch all parameters from the device (PARAM_REQUEST_LIST).",
         "qos": {
           "kind": "named",
@@ -1490,7 +1490,7 @@
       {
         "name": "~/set",
         "type_name": "mavros_msgs::srv::ParamSetV2",
-        "line": 787,
+        "line": 796,
         "description": "Set a single parameter value (PARAM_SET).",
         "qos": {
           "kind": "named",
@@ -1501,7 +1501,7 @@
       {
         "name": "PSN::get_parameters",
         "type_name": "rcl_interfaces::srv::GetParameters",
-        "line": 794,
+        "line": 803,
         "description": "Get parameter values from the local cache.",
         "qos": {
           "kind": "named",
@@ -1512,7 +1512,7 @@
       {
         "name": "PSN::get_parameter_types",
         "type_name": "rcl_interfaces::srv::GetParameterTypes",
-        "line": 798,
+        "line": 807,
         "description": "Get parameter types from the local cache.",
         "qos": {
           "kind": "named",
@@ -1523,7 +1523,7 @@
       {
         "name": "PSN::set_parameters",
         "type_name": "rcl_interfaces::srv::SetParameters",
-        "line": 802,
+        "line": 811,
         "description": "Set parameter values (PARAM_SET for each).",
         "qos": {
           "kind": "named",
@@ -1534,7 +1534,7 @@
       {
         "name": "PSN::set_parameters_atomically",
         "type_name": "rcl_interfaces::srv::SetParametersAtomically",
-        "line": 807,
+        "line": 816,
         "description": "Unsupported: device-side atomic set, always reports failure.",
         "qos": {
           "kind": "named",
@@ -1545,7 +1545,7 @@
       {
         "name": "PSN::describe_parameters",
         "type_name": "rcl_interfaces::srv::DescribeParameters",
-        "line": 811,
+        "line": 820,
         "description": "Describe parameter descriptors from the local cache.",
         "qos": {
           "kind": "named",
@@ -1556,7 +1556,7 @@
       {
         "name": "PSN::list_parameters",
         "type_name": "rcl_interfaces::srv::ListParameters",
-        "line": 815,
+        "line": 824,
         "description": "List parameter names from the local cache.",
         "qos": {
           "kind": "named",
@@ -1570,30 +1570,44 @@
       {
         "name": "param_set_timeout",
         "type_name": "double",
-        "line": 822,
+        "line": 831,
         "default_value": "param_set_timeout.seconds()",
         "description": "Timeout for a single PARAM_SET retry (seconds)."
       },
       {
         "name": "param_list_timeout",
         "type_name": "double",
-        "line": 834,
+        "line": 843,
         "default_value": "param_list_timeout.seconds()",
-        "description": "Timeout waiting for a full parameter list pull (seconds)."
+        "description": "The pull fails if no new parameter of the list comes for this time (seconds)."
       },
       {
         "name": "param_retries",
         "type_name": "",
-        "line": 839,
+        "line": 848,
         "default_value": "param_retries_count",
         "description": "Number of retries before reporting a parameter operation as failed."
       },
       {
         "name": "param_ext",
         "type_name": "bool",
-        "line": 845,
+        "line": 854,
         "default_value": "true",
         "description": "Use the extended parameter protocol (PARAM_EXT_*) if the device answers to it."
+      },
+      {
+        "name": "param_auto_pull",
+        "type_name": "bool",
+        "line": 862,
+        "default_value": "true",
+        "description": "Pull the parameter list after the connection to the device."
+      },
+      {
+        "name": "param_pull_interval",
+        "type_name": "double",
+        "line": 869,
+        "default_value": "0.0",
+        "description": "Paced pull: time between the requests of single parameters (seconds), 0 asks for the whole list at once."
       }
     ],
     "mavlink_subscriptions": [
@@ -1603,7 +1617,7 @@
         "message_name": "PARAM_VALUE",
         "msg_id_expr": "mavlink::common::msg::PARAM_VALUE::MSG_ID",
         "dialect": "common",
-        "line": 944,
+        "line": 992,
         "msg_id": 22
       },
       {
@@ -1612,7 +1626,7 @@
         "message_name": "PARAM_EXT_VALUE",
         "msg_id_expr": "mavlink::common::msg::PARAM_EXT_VALUE::MSG_ID",
         "dialect": "common",
-        "line": 1008,
+        "line": 1056,
         "msg_id": 322
       },
       {
@@ -1621,7 +1635,7 @@
         "message_name": "PARAM_EXT_ACK",
         "msg_id_expr": "mavlink::common::msg::PARAM_EXT_ACK::MSG_ID",
         "dialect": "common",
-        "line": 1030,
+        "line": 1078,
         "msg_id": 324
       },
       {
@@ -1630,7 +1644,7 @@
         "message_name": "PARAM_ERROR",
         "msg_id_expr": "mavlink::common::msg::PARAM_ERROR::MSG_ID",
         "dialect": "common",
-        "line": 1086,
+        "line": 1134,
         "msg_id": 345
       }
     ],
@@ -1641,7 +1655,7 @@
         "message_name": "PARAM_EXT_REQUEST_LIST",
         "msg_id_expr": "mavlink::common::msg::PARAM_EXT_REQUEST_LIST::MSG_ID",
         "dialect": "common",
-        "line": 1299,
+        "line": 1367,
         "msg_id": 321
       },
       {
@@ -1650,7 +1664,7 @@
         "message_name": "PARAM_EXT_REQUEST_READ",
         "msg_id_expr": "mavlink::common::msg::PARAM_EXT_REQUEST_READ::MSG_ID",
         "dialect": "common",
-        "line": 1327,
+        "line": 1401,
         "msg_id": 320
       },
       {
@@ -1659,7 +1673,7 @@
         "message_name": "PARAM_EXT_SET",
         "msg_id_expr": "mavlink::common::msg::PARAM_EXT_SET::MSG_ID",
         "dialect": "common",
-        "line": 1356,
+        "line": 1430,
         "msg_id": 323
       },
       {
@@ -1668,7 +1682,7 @@
         "message_name": "PARAM_REQUEST_LIST",
         "msg_id_expr": "mavlink::common::msg::PARAM_REQUEST_LIST::MSG_ID",
         "dialect": "common",
-        "line": 1308,
+        "line": 1382,
         "msg_id": 21
       },
       {
@@ -1677,7 +1691,7 @@
         "message_name": "PARAM_REQUEST_READ",
         "msg_id_expr": "mavlink::common::msg::PARAM_REQUEST_READ::MSG_ID",
         "dialect": "common",
-        "line": 1339,
+        "line": 1413,
         "msg_id": 20
       },
       {
@@ -1686,7 +1700,7 @@
         "message_name": "PARAM_SET",
         "msg_id_expr": "mavlink::common::msg::PARAM_SET::MSG_ID",
         "dialect": "common",
-        "line": 1371,
+        "line": 1445,
         "msg_id": 23
       }
     ]

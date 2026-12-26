@@ -1312,6 +1312,160 @@ TEST_F(ParamFlowTest, pull_param_error_skips_index)
   EXPECT_EQ(res->param_received, 2u);
 }
 
+// Pull: param_list_timeout is the time without a new parameter, not the time of the whole list.
+TEST_F(ParamFlowTest, pull_waits_while_the_list_goes_on)
+{
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_ext", false));
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_set_timeout", 1.0));
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_list_timeout", 0.5));
+
+  auto pull_client = client->create_client<ParamPull>("/test_mavros_uas/param/pull");
+  ASSERT_TRUE(pull_client->wait_for_service(5s));
+  auto future = pull_client->async_send_request(std::make_shared<ParamPull::Request>());
+  ASSERT_EQ(wait_requests(PARAM_REQUEST_LIST::MSG_ID, 1).size(), 1u);
+
+  // a slow link: 1.5 s for the list
+  for (uint16_t idx = 0; idx < 5; idx++) {
+    std::this_thread::sleep_for(300ms);
+    inject(
+      fcu_param_value("A_" + std::to_string(idx), enum_value(MAV_PARAM_TYPE::REAL32), 1.0f, idx,
+          5));
+  }
+
+  ASSERT_EQ(future.wait_for(2s), std::future_status::ready);
+  auto res = future.get();
+  ASSERT_NE(res, nullptr);
+  EXPECT_TRUE(res->success);
+  EXPECT_EQ(res->param_received, 5u);
+}
+
+// Paced pull: parameters are read one by one, a few requests at a time, without the list request.
+TEST_F(ParamFlowTest, paced_pull)
+{
+  const uint16_t count = 12;
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_ext", false));
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_set_timeout", 1.0));
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_list_timeout", 3.0));
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_pull_interval", 0.01));
+
+  auto value = [&](uint16_t idx) {
+      return fcu_param_value(
+        "A_" + std::to_string(idx), enum_value(MAV_PARAM_TYPE::REAL32), 1.0f * idx, idx, count);
+    };
+
+  auto pull_client = client->create_client<ParamPull>("/test_mavros_uas/param/pull");
+  ASSERT_TRUE(pull_client->wait_for_service(5s));
+  auto future = pull_client->async_send_request(std::make_shared<ParamPull::Request>());
+
+  // the first one tells how many there are
+  auto reads = wait_requests(PARAM_REQUEST_READ::MSG_ID, 1);
+  ASSERT_EQ(reads.size(), 1u);
+  EXPECT_EQ(decode<PARAM_REQUEST_READ>(reads.front()).param_index, 0);
+  inject(value(0));
+
+  // four requests wait for their answers, the fifth is not sent
+  ASSERT_EQ(wait_requests(PARAM_REQUEST_READ::MSG_ID, 5).size(), 5u);
+  EXPECT_EQ(wait_requests(PARAM_REQUEST_READ::MSG_ID, 6, 200ms).size(), 5u);
+
+  for (uint16_t idx = 1; idx < count; idx++) {
+    reads = wait_requests(PARAM_REQUEST_READ::MSG_ID, idx + 1u);
+    ASSERT_GT(reads.size(), idx);
+    EXPECT_EQ(decode<PARAM_REQUEST_READ>(reads[idx]).param_index, idx);
+    inject(value(idx));
+  }
+
+  ASSERT_EQ(future.wait_for(2s), std::future_status::ready);
+  auto res = future.get();
+  ASSERT_NE(res, nullptr);
+  EXPECT_TRUE(res->success);
+  EXPECT_EQ(res->param_received, count);
+  EXPECT_EQ(wait_requests(PARAM_REQUEST_READ::MSG_ID, 0).size(), count);
+  EXPECT_EQ(wait_requests(PARAM_REQUEST_LIST::MSG_ID, 0).size(), 0u);
+  EXPECT_DOUBLE_EQ(get_parameter("A_7").double_value, 7.0);
+}
+
+// Paced pull: an index without an answer is requested again after the last one.
+TEST_F(ParamFlowTest, paced_pull_lost_answer)
+{
+  const uint16_t count = 6, lost = 2;
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_ext", false));
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_set_timeout", 0.3));
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_list_timeout", 3.0));
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_retries", 3));
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_pull_interval", 0.01));
+
+  auto value = [&](uint16_t idx) {
+      return fcu_param_value(
+        "A_" + std::to_string(idx), enum_value(MAV_PARAM_TYPE::REAL32), 1.0f * idx, idx, count);
+    };
+  auto requests_of = [&](uint16_t idx) {
+      size_t n = 0;
+      for (const auto & msg : wait_requests(PARAM_REQUEST_READ::MSG_ID, 0)) {
+        n += decode<PARAM_REQUEST_READ>(msg).param_index == idx ? 1 : 0;
+      }
+      return n;
+    };
+
+  auto pull_client = client->create_client<ParamPull>("/test_mavros_uas/param/pull");
+  ASSERT_TRUE(pull_client->wait_for_service(5s));
+  auto future = pull_client->async_send_request(std::make_shared<ParamPull::Request>());
+
+  ASSERT_EQ(wait_requests(PARAM_REQUEST_READ::MSG_ID, 1).size(), 1u);
+  inject(value(0));
+  for (uint16_t idx = 1; idx < count; idx++) {
+    ASSERT_GT(wait_requests(PARAM_REQUEST_READ::MSG_ID, idx + 1u).size(), idx);
+    if (idx != lost) {
+      inject(value(idx));
+    }
+  }
+  EXPECT_EQ(requests_of(lost), 1u);
+  EXPECT_EQ(future.wait_for(100ms), std::future_status::timeout);
+
+  // all are requested, the lost one again after the timeout
+  ASSERT_EQ(wait_requests(PARAM_REQUEST_READ::MSG_ID, count + 1u, 2s).size(), count + 1u);
+  EXPECT_EQ(requests_of(lost), 2u);
+  inject(value(lost));
+
+  ASSERT_EQ(future.wait_for(2s), std::future_status::ready);
+  auto res = future.get();
+  ASSERT_NE(res, nullptr);
+  EXPECT_TRUE(res->success);
+  EXPECT_EQ(res->param_received, count);
+  EXPECT_EQ(wait_requests(PARAM_REQUEST_LIST::MSG_ID, 0).size(), 0u);
+}
+
+// Paced pull: a device that does not answer fails the pull, as with the list request.
+TEST_F(ParamFlowTest, paced_pull_no_answer)
+{
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_ext", false));
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_pull_interval", 0.01));
+
+  auto pull_client = client->create_client<ParamPull>("/test_mavros_uas/param/pull");
+  ASSERT_TRUE(pull_client->wait_for_service(5s));
+  auto future = pull_client->async_send_request(std::make_shared<ParamPull::Request>());
+
+  ASSERT_EQ(future.wait_for(5s), std::future_status::ready);
+  auto res = future.get();
+  ASSERT_NE(res, nullptr);
+  EXPECT_FALSE(res->success);
+  // the request and its retry
+  EXPECT_EQ(wait_requests(PARAM_REQUEST_READ::MSG_ID, 0).size(), 2u);
+  EXPECT_EQ(wait_requests(PARAM_REQUEST_LIST::MSG_ID, 0).size(), 0u);
+}
+
+// param_auto_pull: no pull after the connection.
+TEST_F(ParamFlowTest, auto_pull_disabled)
+{
+  plugin->get_node()->set_parameter(rclcpp::Parameter("param_auto_pull", false));
+
+  uas->update_connection_status(true);
+  // the pull is scheduled 10 s after the connection
+  std::this_thread::sleep_for(11s);
+
+  EXPECT_EQ(wait_requests(PARAM_REQUEST_LIST::MSG_ID, 0).size(), 0u);
+  EXPECT_EQ(wait_requests(PARAM_REQUEST_READ::MSG_ID, 0).size(), 0u);
+}
+
 }   // namespace uas
 }   // namespace mavros
 
