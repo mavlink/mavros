@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -743,6 +744,14 @@ public:
  *
  * `PARAM_ERROR` fails a set without waiting for the timeout, and skips
  * an index that the device can not read while the list is pulled.
+ *
+ * The list is pulled 10 seconds after the connection, `param_auto_pull`
+ * switches that off. An autopilot may slow its telemetry down while it
+ * streams the list (ArduPilot: by four times), which lasts for tens of
+ * seconds on a slow link. A paced pull (`param_pull_interval`) reads the
+ * classic parameters one by one instead, at most four requests at a time,
+ * and leaves the telemetry at its rate. On a fast link it takes much
+ * longer than the list.
  */
 class ParamPlugin : public plugin::Plugin
 {
@@ -830,7 +839,7 @@ public:
           std::bind(&ParamPlugin::timeout_cb, this));
         timeout_timer->cancel();
       });
-    //! Timeout waiting for a full parameter list pull (seconds).
+    //! The pull fails if no new parameter of the list comes for this time (seconds).
     node_declare_and_watch_parameter(
       "param_list_timeout", param_list_timeout.seconds(), [&](const rclcpp::Parameter & p) {
         param_list_timeout = rclcpp::Duration::from_seconds(p.as_double());
@@ -847,6 +856,33 @@ public:
         lock_guard lock(mutex);
         param_ext_enabled = p.as_bool();
         ext_state = EXT::UNKNOWN;
+      });
+
+    //! Pull the parameter list after the connection to the device.
+    node_declare_and_watch_parameter(
+      "param_auto_pull", true, [&](const rclcpp::Parameter & p) {
+        lock_guard lock(mutex);
+        param_auto_pull = p.as_bool();
+      });
+    //! Paced pull: time between the requests of single parameters (seconds),
+    //! 0 asks for the whole list at once.
+    node_declare_and_watch_parameter(
+      "param_pull_interval", 0.0, [&](const rclcpp::Parameter & p) {
+        lock_guard lock(mutex);
+        param_pull_interval = std::max(p.as_double(), 0.0);
+        // the period of a timer can not be changed
+        if (pace_timer) {
+          pace_timer->cancel();
+        }
+        pace_timer.reset();
+        if (param_pull_interval > 0.0) {
+          pace_timer = node->create_wall_timer(
+            std::chrono::duration<double>(param_pull_interval),
+            std::bind(&ParamPlugin::pace_cb, this));
+          pace_timer->cancel();
+        }
+        // a list that is being received goes on without the pacing
+        list_paced = false;
       });
 
     schedule_timer =
@@ -898,6 +934,7 @@ private:
 
   rclcpp::TimerBase::SharedPtr schedule_timer;   //!< for startup schedule fetch
   rclcpp::TimerBase::SharedPtr timeout_timer;   //!< for timeout resend
+  rclcpp::TimerBase::SharedPtr pace_timer;      //!< for the requests of a paced pull
 
   const std::chrono::nanoseconds BOOTUP_TIME;
   rclcpp::Duration param_set_timeout;
@@ -932,6 +969,17 @@ private:
   bool list_ext{false};         //!< the list being received is the extended one
   bool list_any_ok{false};      //!< one of the lists of the current pull is received
   size_t list_received{0};      //!< number of indexes received of the current list
+  //! counts the steps of a pull, for those who wait for it
+  std::atomic<uint64_t> list_progress{0};
+
+  //! Requests of a paced pull that may wait for the answer at the same time
+  static constexpr size_t PACED_WINDOW = 4;
+
+  bool param_auto_pull{true};
+  double param_pull_interval{0.0};
+  bool list_paced{false};       //!< the list is read by single requests
+  uint16_t paced_next{0};       //!< next index to request
+  size_t paced_outstanding{0};  //!< requests without an answer yet
 
   size_t param_rx_retries;
   std::atomic<bool> is_timedout;
@@ -1237,6 +1285,16 @@ private:
             lg, "PR: FCU does not know index for first element! "
             "Param list may be truncated.");
         }
+
+        if (list_paced && param_count != UINT16_MAX && pace_timer) {
+          paced_next = 0;
+          paced_outstanding = 0;
+          pace_timer->reset();
+        } else if (list_paced) {
+          // nothing to count the requests by
+          list_paced = false;
+          param_request_list();
+        }
       }
 
       // trying to avoid endless rerequest loop
@@ -1249,7 +1307,17 @@ private:
       // remove idx for that message
       const auto missing_before = parameters_missing_idx.size();
       parameters_missing_idx.remove(rx_index);
-      list_received += missing_before - parameters_missing_idx.size();
+      const bool is_new_idx = missing_before != parameters_missing_idx.size();
+      if (is_new_idx) {
+        list_received++;
+        list_progress++;
+      }
+      if (is_new_idx && is_pacing()) {
+        if (paced_outstanding > 0) {
+          paced_outstanding--;
+        }
+        param_rx_retries = param_retries_count;
+      }
 
       // in receiving mode we use param_rx_retries for LIST and PARAM
       if (it_is_first_requested) {
@@ -1297,6 +1365,12 @@ private:
       uas->msg_set_target(rql);
 
       uas->send_message(rql);
+      return;
+    }
+
+    if (list_paced) {
+      // the first value tells the number of them
+      param_request_read("", 0);
       return;
     }
 
@@ -1394,7 +1468,9 @@ private:
     if (connected) {
       // another device may be there
       ext_state = EXT::UNKNOWN;
-      schedule_pull();
+      if (param_auto_pull) {
+        schedule_pull();
+      }
     } else {
       schedule_timer->cancel();
       if (param_state != PR::IDLE) {
@@ -1441,7 +1517,10 @@ private:
   void start_list(bool ext)
   {
     list_ext = ext;
+    // extended parameters are few, their list is not paced
+    list_paced = !ext && pace_timer != nullptr;
     list_received = 0;
+    list_progress++;
     parameters_missing_idx.clear();
     param_state = PR::RXLIST;
     param_rx_retries = param_retries_count;
@@ -1517,6 +1596,20 @@ private:
         finish_list(true);
         return;
       }
+
+      if (is_pacing() && param_rx_retries > 0) {
+        // answers are lost: their indexes are requested again after the last one
+        param_rx_retries--;
+        RCLCPP_WARN(
+          lg, "PR: no answer to %zu paced requests, retries left %zu",
+          paced_outstanding, param_rx_retries);
+        paced_outstanding = 0;
+        restart_timeout_timer();
+        return;
+      }
+
+      // what is still missing is requested one by one, each after the answer to the previous
+      stop_pacing();
 
       param_state = PR::RXPARAM_TIMEDOUT;
       uint16_t first_miss_idx = parameters_missing_idx.front();
@@ -1594,6 +1687,45 @@ private:
     }
   }
 
+  //! Requests of the paced pull are still being sent
+  bool is_pacing() const
+  {
+    return list_paced && param_state == PR::RXPARAM && paced_next < param_count;
+  }
+
+  void stop_pacing()
+  {
+    list_paced = false;
+    if (pace_timer) {
+      pace_timer->cancel();
+    }
+  }
+
+  //! Paced pull: request the next index of the list
+  void pace_cb()
+  {
+    lock_guard lock(mutex);
+
+    // an index may have come unrequested
+    auto & missing = parameters_missing_idx;
+    while (is_pacing() && std::find(missing.begin(), missing.end(), paced_next) == missing.end()) {
+      paced_next++;
+    }
+
+    if (!is_pacing()) {
+      // all are requested: the timeout looks after those that did not come
+      if (pace_timer) {
+        pace_timer->cancel();
+      }
+      return;
+    }
+
+    if (paced_outstanding < PACED_WINDOW) {
+      paced_outstanding++;
+      param_request_read("", paced_next++);
+    }
+  }
+
   void restart_timeout_timer()
   {
     is_timedout = false;
@@ -1604,6 +1736,7 @@ private:
   {
     param_state = PR::IDLE;
     timeout_timer->cancel();
+    stop_pacing();
   }
 
   void begin_list_receiving()
@@ -1625,10 +1758,21 @@ private:
   {
     std::unique_lock<std::mutex> lock(list_cond_mutex);
 
-    return list_receiving.wait_for(
-      lock,
-      param_list_timeout.to_chrono<std::chrono::nanoseconds>(),
-      [this]() {return !list_receiving_active;}) && !is_timedout;
+    // a long list on a slow link takes minutes: wait for as long as it goes on
+    for (;; ) {
+      const uint64_t progress = list_progress;
+      const bool done = list_receiving.wait_for(
+        lock,
+        param_list_timeout.to_chrono<std::chrono::nanoseconds>(),
+        [this]() {return !list_receiving_active;});
+
+      if (done) {
+        return !is_timedout;
+      }
+      if (progress == list_progress) {
+        return false;
+      }
+    }
   }
 
   ParamSetOpt::Result wait_param_set_ack_for(const std::shared_ptr<ParamSetOpt> opt)

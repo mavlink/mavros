@@ -36,6 +36,16 @@ sets none of them, it is C-cast for ArduPilot and byte-wise for others.
 `PARAM_ERROR` fails a set without waiting for the timeout, and skips
 an index that the device can not read while the list is pulled.
 
+
+
+The list is pulled 10 seconds after the connection, `param_auto_pull`
+switches that off. An autopilot may slow its telemetry down while it
+streams the list (ArduPilot: by four times), which lasts for tens of
+seconds on a slow link. A paced pull (`param_pull_interval`) reads the
+classic parameters one by one instead, at most four requests at a time,
+and leaves the telemetry at its rate. On a fast link it takes much
+longer than the list.
+
 ## Publishers
 - `~/event` [type: [mavros_msgs::msg::ParamEvent](https://docs.ros.org/en/rolling/p/mavros_msgs/msg/ParamEvent.html), qos: [ParameterEventsQoS](../qos.md#parametereventsqos "ParameterEventsQoS QoS profile")] - Parameter change notifications (new/updated/changed).
 - `PSN::events` [type: [rcl_interfaces::msg::ParameterEvent](https://docs.ros.org/en/rolling/p/rcl_interfaces/msg/ParameterEvent.html), qos: [ParameterEventsQoS](../qos.md#parametereventsqos "ParameterEventsQoS QoS profile")] - Standard ROS parameter events (on /parameter_events).
@@ -59,9 +69,11 @@ an index that the device can not read while the list is pulled.
 
 ## Parameters
 - `param_set_timeout` [type: double, default: `param_set_timeout.seconds()`] - Timeout for a single PARAM_SET retry (seconds).
-- `param_list_timeout` [type: double, default: `param_list_timeout.seconds()`] - Timeout waiting for a full parameter list pull (seconds).
+- `param_list_timeout` [type: double, default: `param_list_timeout.seconds()`] - The pull fails if no new parameter of the list comes for this time (seconds).
 - `param_retries` [default: `param_retries_count`] - Number of retries before reporting a parameter operation as failed.
 - `param_ext` [type: bool, default: `true`] - Use the extended parameter protocol (PARAM_EXT_*) if the device answers to it.
+- `param_auto_pull` [type: bool, default: `true`] - Pull the parameter list after the connection to the device.
+- `param_pull_interval` [type: double, default: `0.0`] - Paced pull: time between the requests of single parameters (seconds), 0 asks for the whole list at once.
 
 
 ## MAVLink Subscriptions

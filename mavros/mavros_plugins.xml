@@ -106,7 +106,15 @@ of the values of the classic protocol comes from the capability flags
 sets none of them, it is C-cast for ArduPilot and byte-wise for others.
 
 `PARAM_ERROR` fails a set without waiting for the timeout, and skips
-an index that the device can not read while the list is pulled.</description>
+an index that the device can not read while the list is pulled.
+
+The list is pulled 10 seconds after the connection, `param_auto_pull`
+switches that off. An autopilot may slow its telemetry down while it
+streams the list (ArduPilot: by four times), which lasts for tens of
+seconds on a slow link. A paced pull (`param_pull_interval`) reads the
+classic parameters one by one instead, at most four requests at a time,
+and leaves the telemetry at its rate. On a fast link it takes much
+longer than the list.</description>
   </class>
   <class name="rallypoint" type="mavros::plugin::PluginFactoryTemplate&lt;mavros::std_plugins::RallypointPlugin&gt;" base_class_type="mavros::plugin::PluginFactory">
     <description>@brief Rallypoint manipulation plugin
@@ -190,4 +198,4 @@ Implements the
 @plugin wind_estimation</description>
   </class>
 </library>
-<!-- [[[end]]] (sum: VZj5HzWRxc) -->
+<!-- [[[end]]] (sum: /Quc6Rc83+) -->
