@@ -220,6 +220,57 @@ def test_cmd_cur_without_fix(mav, no_wait, args, client):
 
 
 @pytest.mark.parametrize(
+    "args, service",
+    [
+        (("takeoff-cur", "--min-pitch", 15, "--yaw", 90, 20), "cli_takeoff"),
+        (("land-cur", "--yaw", 90, 0), "cli_land"),
+    ],
+)
+def test_cmd_cur_service_called_outside_fix_callback(mav, args, service):
+    called_in_callback = []
+    in_callback = False
+    fix = NavSatFix(latitude=47.5, longitude=8.5, altitude=600.0)
+
+    def subscribe_fix(cb):
+        nonlocal in_callback
+        in_callback = True
+        cb(fix)
+        in_callback = False
+
+    def call(req):
+        called_in_callback.append(in_callback)
+        return CommandTOL.Response(success=True)
+
+    cli = getattr(mav.client.command, service)
+    cli.call.side_effect = call
+    mav.client.global_position.subscribe_fix.side_effect = subscribe_fix
+
+    ret = mav("cmd", *args)
+
+    assert ret.exit_code == 0, ret.output
+    assert called_in_callback == [False]
+
+
+@pytest.mark.parametrize(
+    "args, service",
+    [
+        (("takeoff-cur", "--min-pitch", 15, "--yaw", 90, 20), "cli_takeoff"),
+        (("land-cur", "--yaw", 90, 0), "cli_land"),
+    ],
+)
+def test_cmd_cur_service_rejected(mav, args, service):
+    cli = getattr(mav.client.command, service)
+    cli.call.return_value = CommandTOL.Response(success=False, result=4)
+    publish_fix(mav)
+
+    ret = mav("cmd", *args)
+
+    assert ret.exit_code == 1
+    assert "Request failed. Check mavros logs. ACK: 4" in ret.output
+    assert "Topic timed out" not in ret.output
+
+
+@pytest.mark.parametrize(
     "args, request_",
     [
         ((), {"trigger_enable": True}),
