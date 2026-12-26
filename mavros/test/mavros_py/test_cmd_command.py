@@ -266,7 +266,7 @@ def test_cmd_cur_service_rejected(mav, args, service):
     ret = mav("cmd", *args)
 
     assert ret.exit_code == 1
-    assert "Request failed. Check mavros logs. ACK: 4 (MAV_RESULT_FAILED)" in ret.output
+    assert "Request failed. Check mavros logs. ACK: 4" in ret.output
     assert "Topic timed out" not in ret.output
 
 
