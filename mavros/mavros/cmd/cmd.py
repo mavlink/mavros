@@ -13,6 +13,7 @@ Note: arming service provided by mav safety.
 """
 
 import threading
+import typing
 
 import click
 from mavros_msgs.srv import (
@@ -212,6 +213,24 @@ def land(ctx, client, yaw, latitude, longitude, altitude):
     check_cmd_ret(ctx, client, ret)
 
 
+def _wait_for_current_fix(client) -> typing.Optional[NavSatFix]:
+    done_evt = threading.Event()
+    fix = []
+
+    def fix_cb(msg: NavSatFix):
+        if not fix:
+            fix.append(msg)
+            done_evt.set()
+
+    sub = client.global_position.subscribe_fix(fix_cb)
+    try:
+        if not done_evt.wait(10.0):
+            return None
+        return fix[0]
+    finally:
+        del sub
+
+
 @cmd.command()
 @click.option("--min-pitch", type=float, required=True, help="Min pitch")
 @click.option("--yaw", type=float, required=True, help="Desired Yaw")
@@ -220,34 +239,29 @@ def land(ctx, client, yaw, latitude, longitude, altitude):
 @click.pass_context
 def takeoff_cur(ctx, client, min_pitch, yaw, altitude):
     """Request takeoff from current GPS coordinates."""
-    done_evt = threading.Event()
-
-    def fix_cb(fix: NavSatFix):
-        click.echo(
-            f"Taking-off from current coord: Lat: {fix.latitude}, Long: {fix.longitude}"
-        )
-        client.verbose_echo(
-            f"With desired Altitude: {altitude}, Yaw: {yaw}, Pitch angle: {min_pitch}"
-        )
-
-        req = CommandTOL.Request(
-            min_pitch=min_pitch,
-            yaw=yaw,
-            latitude=fix.latitude,
-            longitude=fix.longitude,
-            altitude=altitude,
-        )
-
-        client.verbose_echo(f"Calling: {req}")
-        ret = client.command.cli_takeoff.call(req)
-        check_cmd_ret(ctx, client, ret)
-
-        done_evt.set()
-
-    client.global_position.subscribe_fix(fix_cb)
-    if not done_evt.wait(10.0):
+    fix = _wait_for_current_fix(client)
+    if fix is None:
         click.echo("Something went wrong. Topic timed out.")
         ctx.exit(1)
+
+    click.echo(
+        f"Taking-off from current coord: Lat: {fix.latitude}, Long: {fix.longitude}"
+    )
+    client.verbose_echo(
+        f"With desired Altitude: {altitude}, Yaw: {yaw}, Pitch angle: {min_pitch}"
+    )
+
+    req = CommandTOL.Request(
+        min_pitch=min_pitch,
+        yaw=yaw,
+        latitude=fix.latitude,
+        longitude=fix.longitude,
+        altitude=altitude,
+    )
+
+    client.verbose_echo(f"Calling: {req}")
+    ret = client.command.cli_takeoff.call(req)
+    check_cmd_ret(ctx, client, ret)
 
 
 @cmd.command()
@@ -257,32 +271,27 @@ def takeoff_cur(ctx, client, min_pitch, yaw, altitude):
 @click.pass_context
 def land_cur(ctx, client, yaw, altitude):
     """Request land on current GPS coordinates."""
-    done_evt = threading.Event()
-
-    def fix_cb(fix: NavSatFix):
-        click.echo(
-            f"Landing on current coord: Lat: {fix.latitude}, Long: {fix.longitude}"
-        )
-        client.verbose_echo(f"With desired Altitude: {altitude}, Yaw: {yaw}")
-
-        req = CommandTOL.Request(
-            min_pitch=0.0,
-            yaw=yaw,
-            latitude=fix.latitude,
-            longitude=fix.longitude,
-            altitude=altitude,
-        )
-
-        client.verbose_echo(f"Calling: {req}")
-        ret = client.command.cli_land.call(req)
-        check_cmd_ret(ctx, client, ret)
-
-        done_evt.set()
-
-    client.global_position.subscribe_fix(fix_cb)
-    if not done_evt.wait(10.0):
+    fix = _wait_for_current_fix(client)
+    if fix is None:
         click.echo("Something went wrong. Topic timed out.")
         ctx.exit(1)
+
+    click.echo(
+        f"Landing on current coord: Lat: {fix.latitude}, Long: {fix.longitude}"
+    )
+    client.verbose_echo(f"With desired Altitude: {altitude}, Yaw: {yaw}")
+
+    req = CommandTOL.Request(
+        min_pitch=0.0,
+        yaw=yaw,
+        latitude=fix.latitude,
+        longitude=fix.longitude,
+        altitude=altitude,
+    )
+
+    client.verbose_echo(f"Calling: {req}")
+    ret = client.command.cli_land.call(req)
+    check_cmd_ret(ctx, client, ret)
 
 
 @cmd.command()
