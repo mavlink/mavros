@@ -97,6 +97,7 @@ System-level operations.
 - `mode` - set the flight mode (`--base-mode`, `--custom-mode`).
 - `rate` - set MAVLink stream rates.
 - `message-interval --id MSGID --rate RATE` - set the interval of a MAVLink message.
+- `vehicle-info` - query vehicle information (`--all`, `--system-id ID`, `--component-id ID`).
 
 ## Example
 

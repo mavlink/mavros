@@ -11,17 +11,17 @@ import threading
 import typing
 
 import click
-from mavros_msgs.msg import State
-from mavros_msgs.srv import MessageInterval, SetMode, StreamRate
+from mavros_msgs.msg import State, VehicleInfo
+from mavros_msgs.srv import MessageInterval, SetMode, StreamRate, VehicleInfoGet
 
 from . import cli, pass_client
-from .utils import apply_options, fault_echo
+from .utils import apply_options, common_dialect, fault_echo
 
 
 @cli.group()
 @pass_client
 def sys(client):
-    """Tool to change mode and rate on MAVLink device."""
+    """Tool to query and configure the MAVLink device."""
 
 
 @sys.command()
@@ -153,3 +153,101 @@ def message_interval(client, id, rate):  # noqa A002
     """Set message interval."""
     req = MessageInterval.Request(message_id=id, message_rate=rate)
     client.system.cli_set_message_interval.call(req)
+
+
+def _enum_text(enum_name: str, value: int) -> str:
+    if common_dialect is not None:
+        enum = common_dialect.enums.get(enum_name)
+        if enum is not None:
+            entry = enum.get(value)
+            if entry is not None:
+                return f"{value} ({entry.name})"
+    return f"{value}"
+
+
+def _available_text(available: int) -> str:
+    names = []
+    if available & VehicleInfo.HAVE_INFO_HEARTBEAT:
+        names.append("heartbeat")
+    if available & VehicleInfo.HAVE_INFO_AUTOPILOT_VERSION:
+        names.append("autopilot_version")
+    unknown = available & ~(
+        VehicleInfo.HAVE_INFO_HEARTBEAT | VehicleInfo.HAVE_INFO_AUTOPILOT_VERSION
+    )
+    if unknown:
+        names.append(f"0x{unknown:x}")
+    return ", ".join(names) if names else "0x0"
+
+
+def _echo_vehicle_info(vehicle: VehicleInfo):
+    click.echo(f"Vehicle {vehicle.sysid}.{vehicle.compid}")
+    click.echo(f"  available_info: {_available_text(vehicle.available_info)}")
+    if vehicle.available_info & VehicleInfo.HAVE_INFO_HEARTBEAT:
+        click.echo(f"  autopilot: {_enum_text('MAV_AUTOPILOT', vehicle.autopilot)}")
+        click.echo(f"  type: {_enum_text('MAV_TYPE', vehicle.type)}")
+        click.echo(f"  system_status: {_enum_text('MAV_STATE', vehicle.system_status)}")
+        click.echo(f"  mode: {vehicle.mode}")
+        click.echo(f"  mode_id: {vehicle.mode_id}")
+        click.echo(f"  base_mode: {vehicle.base_mode}")
+        click.echo(f"  custom_mode: {vehicle.custom_mode}")
+    if vehicle.available_info & VehicleInfo.HAVE_INFO_AUTOPILOT_VERSION:
+        click.echo(f"  capabilities: 0x{vehicle.capabilities:016x}")
+        click.echo(f"  flight_sw_version: 0x{vehicle.flight_sw_version:08x}")
+        click.echo(f"  middleware_sw_version: 0x{vehicle.middleware_sw_version:08x}")
+        click.echo(f"  os_sw_version: 0x{vehicle.os_sw_version:08x}")
+        click.echo(f"  board_version: 0x{vehicle.board_version:08x}")
+        click.echo(f"  flight_custom_version: {vehicle.flight_custom_version}")
+        click.echo(f"  vendor_id: 0x{vehicle.vendor_id:04x}")
+        click.echo(f"  product_id: 0x{vehicle.product_id:04x}")
+        click.echo(f"  uid: 0x{vehicle.uid:016x}")
+
+
+@sys.command()
+@click.option("--all", "all_vehicles", is_flag=True, help="Query all known vehicles.")
+@click.option(
+    "--system-id",
+    type=click.IntRange(0, 255),
+    default=None,
+    metavar="ID",
+    help="System ID, the current target by default.",
+)
+@click.option(
+    "--component-id",
+    type=click.IntRange(0, 255),
+    default=None,
+    metavar="ID",
+    help="Component ID, with --system-id only. The autopilot (1) by default.",
+)
+@pass_client
+@click.pass_context
+def vehicle_info(ctx, client, all_vehicles, system_id, component_id):
+    """Query vehicle information."""
+    if all_vehicles and (system_id is not None or component_id is not None):
+        raise click.UsageError(
+            "--all cannot be combined with --system-id or --component-id"
+        )
+
+    # the service takes the current target only when both ids are 0,
+    # a single id would ask for a vehicle that does not exist
+    if not system_id:
+        if component_id:
+            raise click.UsageError("--component-id needs --system-id")
+        system_id = component_id = 0
+    elif component_id is None:
+        component_id = 1  # MAV_COMP_ID_AUTOPILOT1
+
+    req = VehicleInfoGet.Request(
+        sysid=system_id, compid=component_id, get_all=all_vehicles
+    )
+    ret = client.system.cli_get_vehicle_info.call(req)
+
+    if not ret.success or not ret.vehicles:
+        if system_id:
+            fault_echo(ctx, f"Vehicle {system_id}.{component_id} is not known")
+        else:
+            fault_echo(ctx, "No vehicle information yet")
+
+    for index, vehicle in enumerate(ret.vehicles):
+        if index:
+            click.echo()
+        _echo_vehicle_info(vehicle)
