@@ -35,13 +35,13 @@ Send MAVLink commands to the device.
 
 - `long` - send a `COMMAND_LONG` (confirmation, broadcast, 7 float params).
 - `int` - send a `COMMAND_INT` (`--current`, `--autocontinue`, `--frame`, broadcast).
-- `set_home` - set the home position (`--current-gps`, lat/lon/alt).
+- `set-home` - set the home position (`--current-gps`, lat/lon/alt).
 - `takeoff` - take off to a given position (min pitch, yaw, lat/lon/alt).
 - `land` - land at a given position (yaw, lat/lon/alt).
-- `takeoff_cur` - take off at the current position (min pitch, yaw, altitude).
-- `land_cur` - land at the current position (yaw, altitude).
-- `trigger_control` - enable/disable/reset the camera trigger.
-- `trigger_interval` - set the camera trigger interval.
+- `takeoff-cur` - take off at the current position (min pitch, yaw, altitude).
+- `land-cur` - land at the current position (yaw, altitude).
+- `trigger-control` - enable/disable/reset the camera trigger.
+- `trigger-interval` - set the camera trigger interval.
 
 ### `mav param`
 
@@ -55,12 +55,13 @@ Manipulate parameters of the MAVLink device.
 - `set PARAM_ID VALUE` - set a single parameter value. The value of a string parameter is taken as text.
 - `watch [PATTERN...]` - watch parameter events until Ctrl-C (fnmatch patterns, e.g. `EKF_*`).
 
-### `mav mission` (`mav wp`)
+### `mav wp`
 
 Work with mission waypoints, geofences and rally points.
 
 - `pull` - pull mission/fence/rally points from the FCU.
 - `show` - show mission, fence or rally points (`--follow` to watch).
+- `load FILE` - load mission/fence/rally points from a file.
 - `dump FILE` - save points to a QGC WPL / Plan file.
 - `clear` - clear mission/fence/rally points.
 - `setcur SEQ` - set the active/current waypoint.
@@ -77,9 +78,9 @@ Simple MAVLink FTP client.
 - `reset` - reset the FTP session.
 - `mkdir PATH` - create a directory.
 - `rmdir PATH` - remove a directory.
-- `download SRC DEST` - download a file (`--verify`, progress bar).
-- `upload SRC DEST` - upload a file (`--verify`, `--overwrite`, progress bar).
-- `verify LOCAL REMOTE` - verify a file against the remote copy.
+- `download SRC [DEST]` - download a file (`--verify`, progress bar).
+- `upload SRC [DEST]` - upload a file (`--verify`, `--overwrite`, progress bar).
+- `verify LOCAL [REMOTE]` - verify a file against the remote copy.
 
 ### `mav safety`
 
@@ -95,7 +96,7 @@ System-level operations.
 
 - `mode` - set the flight mode (`--base-mode`, `--custom-mode`).
 - `rate` - set MAVLink stream rates.
-- `message_interval MSGID RATE` - set the interval of a MAVLink message.
+- `message-interval --id MSGID --rate RATE` - set the interval of a MAVLink message.
 
 ## Example
 
