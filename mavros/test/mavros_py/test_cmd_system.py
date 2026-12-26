@@ -3,8 +3,9 @@
 
 from unittest.mock import call
 
-from mavros_msgs.msg import State
-from mavros_msgs.srv import MessageInterval, SetMode, StreamRate
+import pytest
+from mavros_msgs.msg import State, VehicleInfo
+from mavros_msgs.srv import MessageInterval, SetMode, StreamRate, VehicleInfoGet
 
 import mavros.cmd.system as system_module
 
@@ -126,3 +127,183 @@ def test_message_interval(mav):
     mav.client.system.cli_set_message_interval.call.assert_called_once_with(
         MessageInterval.Request(message_id=33, message_rate=12.5)
     )
+
+
+def make_vehicle(sysid, compid, **kwargs):
+    fields = {
+        "available_info": (
+            VehicleInfo.HAVE_INFO_HEARTBEAT
+            | VehicleInfo.HAVE_INFO_AUTOPILOT_VERSION
+        ),
+        "autopilot": 12,
+        "type": 2,
+        "system_status": 4,
+        "mode": "AUTO.MISSION",
+        "mode_id": 65536,
+        "base_mode": 81,
+        "custom_mode": 0x12345678,
+        "capabilities": 0x0000000000000001,
+        "flight_sw_version": 0x010F0000,
+        "middleware_sw_version": 0x01020304,
+        "os_sw_version": 0x05060708,
+        "board_version": 0x1234,
+        "flight_custom_version": "0102030405060708",
+        "vendor_id": 0x1209,
+        "product_id": 0x5740,
+        "uid": 0x0102030405060708,
+    }
+    fields.update(kwargs)
+    return VehicleInfo(sysid=sysid, compid=compid, **fields)
+
+
+def test_vehicle_info_target(mav):
+    cli = mav.client.system.cli_get_vehicle_info
+    cli.call.return_value = VehicleInfoGet.Response(
+        success=True, vehicles=[make_vehicle(1, 1)]
+    )
+
+    ret = mav("sys", "vehicle-info")
+
+    assert ret.exit_code == 0, ret.output
+    cli.call.assert_called_once_with(
+        VehicleInfoGet.Request(sysid=0, compid=0, get_all=False)
+    )
+    lines = ret.output.splitlines()
+    assert lines[0] == "Vehicle 1.1"
+    assert lines[1] == "  available_info: heartbeat, autopilot_version"
+    assert lines[2].startswith("  autopilot: 12")
+    assert lines[3].startswith("  type: 2")
+    assert lines[4].startswith("  system_status: 4")
+    assert lines[5:] == [
+        "  mode: AUTO.MISSION",
+        "  mode_id: 65536",
+        "  base_mode: 81",
+        "  custom_mode: 305419896",
+        "  capabilities: 0x0000000000000001",
+        "  flight_sw_version: 0x010f0000",
+        "  middleware_sw_version: 0x01020304",
+        "  os_sw_version: 0x05060708",
+        "  board_version: 0x00001234",
+        "  flight_custom_version: 0102030405060708",
+        "  vendor_id: 0x1209",
+        "  product_id: 0x5740",
+        "  uid: 0x0102030405060708",
+    ]
+
+
+def test_vehicle_info_all(mav):
+    cli = mav.client.system.cli_get_vehicle_info
+    cli.call.return_value = VehicleInfoGet.Response(
+        success=True,
+        vehicles=[make_vehicle(1, 1), make_vehicle(2, 2, mode="OFFBOARD")],
+    )
+
+    ret = mav("sys", "vehicle-info", "--all")
+
+    assert ret.exit_code == 0, ret.output
+    cli.call.assert_called_once_with(
+        VehicleInfoGet.Request(sysid=0, compid=0, get_all=True)
+    )
+    assert "Vehicle 1.1\n" in ret.output
+    assert "\n\nVehicle 2.2\n" in ret.output
+    assert "  mode: OFFBOARD\n" in ret.output
+
+
+def test_vehicle_info_ids(mav):
+    cli = mav.client.system.cli_get_vehicle_info
+    cli.call.return_value = VehicleInfoGet.Response(
+        success=True, vehicles=[make_vehicle(2, 3)]
+    )
+
+    ret = mav("sys", "vehicle-info", "--system-id", "2", "--component-id", "3")
+
+    assert ret.exit_code == 0, ret.output
+    cli.call.assert_called_once_with(
+        VehicleInfoGet.Request(sysid=2, compid=3, get_all=False)
+    )
+    assert ret.output.startswith("Vehicle 2.3\n")
+
+
+def test_vehicle_info_available_fields(mav):
+    cli = mav.client.system.cli_get_vehicle_info
+    cli.call.return_value = VehicleInfoGet.Response(
+        success=True,
+        vehicles=[
+            make_vehicle(1, 1, available_info=VehicleInfo.HAVE_INFO_HEARTBEAT),
+            make_vehicle(
+                2,
+                2,
+                available_info=VehicleInfo.HAVE_INFO_AUTOPILOT_VERSION,
+                capabilities=0x10,
+            ),
+        ],
+    )
+
+    ret = mav("sys", "vehicle-info", "--all")
+
+    assert ret.exit_code == 0, ret.output
+    first, second = ret.output.split("\n\n")
+    assert "  mode: AUTO.MISSION" in first
+    assert "capabilities:" not in first
+    assert "autopilot:" not in second
+    assert "  capabilities: 0x0000000000000010" in second
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        ("--system-id", "0"),
+        ("--system-id", "2"),
+        ("--component-id", "0"),
+        ("--component-id", "3"),
+    ],
+)
+def test_vehicle_info_all_rejects_ids(mav, option):
+    cli = mav.client.system.cli_get_vehicle_info
+
+    ret = mav("sys", "vehicle-info", "--all", *option)
+
+    assert ret.exit_code == 2
+    assert "--all cannot be combined" in ret.output
+    cli.call.assert_not_called()
+
+
+@pytest.mark.parametrize("option", ["--system-id", "--component-id"])
+def test_vehicle_info_id_range(mav, option):
+    cli = mav.client.system.cli_get_vehicle_info
+
+    ret = mav("sys", "vehicle-info", option, "256")
+
+    assert ret.exit_code == 2
+    assert "Invalid value" in ret.output
+    cli.call.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        VehicleInfoGet.Response(success=False),
+        VehicleInfoGet.Response(success=True, vehicles=[]),
+    ],
+)
+def test_vehicle_info_failure(mav, response):
+    cli = mav.client.system.cli_get_vehicle_info
+    cli.call.return_value = response
+
+    ret = mav("sys", "vehicle-info")
+
+    assert ret.exit_code == 1
+    assert "Request failed. Check mavros logs" in ret.output
+
+
+def test_vehicle_info_help(mav):
+    ret = mav("sys", "--help")
+
+    assert ret.exit_code == 0, ret.output
+    assert "vehicle-info" in ret.output
+
+    ret = mav("sys", "vehicle-info", "--help")
+
+    assert ret.exit_code == 0, ret.output
+    for option in ("--all", "--system-id", "--component-id"):
+        assert option in ret.output
