@@ -42,16 +42,19 @@ void Router::route_message(
   this->stat_msg_routed.fetch_add(1, std::memory_order_relaxed);
 
   // find message destination target
-  addr_t target_addr = 0x0000;
+  uint32_t target_sysid = 0;
+  uint8_t target_compid = 0;
   auto msg_entry = ::mavlink::mavlink_get_msg_entry(msg->msgid);
   if (msg_entry) {
     if (msg_entry->flags & MAV_MSG_ENTRY_FLAG_HAVE_TARGET_SYSTEM) {
-      target_addr |= get_msg_byte(msg, msg_entry->target_system_ofs) << 8;
+      target_sysid = (msg->incompat_flags & MAVLINK_IFLAG_TARGET32) ?
+        msg->target_sysid : get_msg_byte(msg, msg_entry->target_system_ofs);
     }
     if (msg_entry->flags & MAV_MSG_ENTRY_FLAG_HAVE_TARGET_COMPONENT) {
-      target_addr |= get_msg_byte(msg, msg_entry->target_component_ofs);
+      target_compid = get_msg_byte(msg, msg_entry->target_component_ofs);
     }
   }
+  const addr_t target_addr = make_addr(target_sysid, target_compid);
 
   // The index is immutable and stays borrowed for the duration of the call,
   // which also keeps the endpoints in it, and what they send through, alive.
@@ -90,11 +93,11 @@ void Router::route_message(
   // - a system nobody heard of: nowhere. A targeted message is only sent to a
   //   known destination.
   size_t sent_cnt = 0;
-  const addr_t target_system = target_addr & 0xff00;
+  const addr_t target_system = make_addr(target_sysid, 0);
   if (target_system == 0) {
     sent_cnt = send_to(0x0000);
   } else {
-    if ((target_addr & 0x00ff) != 0) {
+    if (target_compid != 0) {
       sent_cnt = send_to(target_addr);
     }
     if (!matched) {
@@ -117,8 +120,8 @@ void Router::route_message(
 
       RCLCPP_WARN_THROTTLE(
         lg, *clock, 10000,
-        "Message dropped, no route: msgid: %d, source: %d.%d, target: %d.%d", msg->msgid,
-        msg->sysid, msg->compid, target_addr >> 8, target_addr & 0xff);
+        "Message dropped, no route: msgid: %u, source: %u.%u, target: %u.%u", msg->msgid,
+        msg->sysid, msg->compid, target_sysid, target_compid);
     }
   }
 }
@@ -532,8 +535,8 @@ void Router::periodic_clear_stale_remote_addrs()
         if (addr != 0x0000 && p->remote_addrs.erase(addr) != 0) {
           changed = true;
           RCLCPP_INFO(
-            lg, "link[%d] removed stale remote address %d.%d", p->id,
-            remote_addr(addr) >> 8, remote_addr(addr) & 0xff);
+            lg, "link[%d] removed stale remote address %u.%u", p->id,
+            addr_sysid(remote_addr(addr)), addr_compid(remote_addr(addr)));
         }
       }
 
@@ -628,8 +631,8 @@ void Endpoint::recv_message(const mavlink_message_t * msg, const Framing framing
   rcpputils::assert_true(msg, "msg not nullptr");
   // rcpputils::assert_true(this->parent, "parent not nullptr");
 
-  const addr_t sysid_addr = remote_key(peer, msg->sysid << 8);
-  const addr_t sysid_compid_addr = remote_key(peer, (msg->sysid << 8) | msg->compid);
+  const addr_t sysid_addr = remote_key(peer, make_addr(msg->sysid, 0));
+  const addr_t sysid_compid_addr = remote_key(peer, make_addr(msg->sysid, msg->compid));
 
   bool new_sysid_addr = false;
   bool new_sysid_compid_addr = false;
@@ -642,22 +645,22 @@ void Endpoint::recv_message(const mavlink_message_t * msg, const Framing framing
   // epoch, there is nothing to update. One slot per source, no lock.
   // The epoch is read before the update and stored with it: an invalidation
   // that runs in between makes the slot miss the next time.
-  const uint32_t epoch = this->seen_epoch.load(std::memory_order_acquire);
-  const uint64_t seen = (static_cast<uint64_t>(sysid_compid_addr) << 32) | epoch;
-  auto & slot = this->seen_cache[
-    (sysid_compid_addr ^ (sysid_compid_addr >> 8) ^ (sysid_compid_addr >> 16)) % SEEN_SLOTS];
+  const uint64_t cached_key =
+    this->seen_cache[Endpoint::seen_slot_index(sysid_compid_addr)].load(
+      std::memory_order_acquire);
+  const bool is_seen = (cached_key == sysid_compid_addr);
 
   auto * nh = this->parent;
   bool over_limit = false;
 
-  if (trusted && msg->sysid != 0 && slot.load(std::memory_order_relaxed) != seen) {
+  if (trusted && msg->sysid != 0 && !is_seen) {
     std::unique_lock<std::shared_mutex> lock(this->remote_addrs_mutex);
 
     // A source not known yet: the peer may have as many as the limit allows.
     // The keys of one peer are next to each other in the set.
     if (nh && this->remote_addrs.count(sysid_compid_addr) == 0) {
       const auto first = this->remote_addrs.lower_bound(remote_key(peer, 0x0000));
-      const auto last = this->remote_addrs.upper_bound(remote_key(peer, 0xffff));
+      const auto last = this->remote_addrs.upper_bound(remote_key(peer, 0x0000'ffff'ffff'ffffULL));
       over_limit = static_cast<size_t>(std::distance(first, last)) + 2 > nh->max_remotes_per_peer;
     }
   }
@@ -666,10 +669,11 @@ void Endpoint::recv_message(const mavlink_message_t * msg, const Framing framing
     RCLCPP_WARN_THROTTLE(
       nh->get_logger(), *nh->get_clock(), 10000,
       "link[%d] peer %u has too many remote addresses (max_remotes_per_peer), "
-      "%d.%d is not learned", this->id, peer, msg->sysid, msg->compid);
-  } else if (trusted && msg->sysid != 0 && slot.load(std::memory_order_relaxed) != seen) {
+      "%u.%u is not learned", this->id, peer, msg->sysid, msg->compid);
+  } else if (trusted && msg->sysid != 0 && !is_seen) {
     std::unique_lock<std::shared_mutex> lock(this->remote_addrs_mutex);
-    slot.store(seen, std::memory_order_relaxed);
+    this->seen_cache[Endpoint::seen_slot_index(sysid_compid_addr)].store(
+      sysid_compid_addr, std::memory_order_release);
 
     // save source addr to remote_addrs
     new_sysid_addr = this->remote_addrs.emplace(sysid_addr).second;
@@ -690,11 +694,11 @@ void Endpoint::recv_message(const mavlink_message_t * msg, const Framing framing
     nh->remote_index_dirty.store(true, std::memory_order_relaxed);
     if (peer != 0) {
       RCLCPP_INFO(
-        nh->get_logger(), "link[%d] detected remote address %d.%d at peer %u", this->id,
+        nh->get_logger(), "link[%d] detected remote address %u.%u at peer %u", this->id,
         msg->sysid, msg->compid, peer);
     } else {
       RCLCPP_INFO(
-        nh->get_logger(), "link[%d] detected remote address %d.%d", this->id, msg->sysid,
+        nh->get_logger(), "link[%d] detected remote address %u.%u", this->id, msg->sysid,
         msg->compid);
     }
   }
@@ -880,9 +884,12 @@ void MAVConnEndpoint::diag_run(diagnostic_updater::DiagnosticStatusWrapper & sta
     const auto peer = remote_peer(key);
     if (peer != 0) {
       stat.addf(
-        utils::format("Remote [%d]", idx++), "%d.%d at peer %u", addr >> 8, addr & 0xff, peer);
+        utils::format("Remote [%d]", idx++), "%u.%u at peer %u",
+        addr_sysid(addr), addr_compid(addr), peer);
     } else {
-      stat.addf(utils::format("Remote [%d]", idx++), "%d.%d", addr >> 8, addr & 0xff);
+      stat.addf(
+        utils::format("Remote [%d]", idx++), "%u.%u",
+        addr_sysid(addr), addr_compid(addr));
     }
   }
 
@@ -1037,7 +1044,9 @@ void ROSEndpoint::diag_run(diagnostic_updater::DiagnosticStatusWrapper & stat)
 
   size_t idx = 0;
   for (auto addr : remote_addrs_copy) {
-    stat.addf(utils::format("Remote [%d]", idx++), "%d.%d", addr >> 8, addr & 0xff);
+    stat.addf(
+      utils::format("Remote [%d]", idx++), "%u.%u",
+      addr_sysid(addr), addr_compid(addr));
   }
 
   if (this->is_open()) {
