@@ -121,10 +121,27 @@ def test_rate_without_options_does_nothing(mav):
 
 
 def test_message_interval(mav):
+    cli = mav.client.system.cli_set_message_interval
+    cli.call.return_value = MessageInterval.Response(success=True)
+
     ret = mav("sys", "message-interval", "--id", 33, "--rate", 12.5)
 
     assert ret.exit_code == 0
-    mav.client.system.cli_set_message_interval.call.assert_called_once_with(
+    assert ret.output == ""
+    cli.call.assert_called_once_with(
+        MessageInterval.Request(message_id=33, message_rate=12.5)
+    )
+
+
+def test_message_interval_failure(mav):
+    cli = mav.client.system.cli_set_message_interval
+    cli.call.return_value = MessageInterval.Response(success=False)
+
+    ret = mav("sys", "message-interval", "--id", 33, "--rate", 12.5)
+
+    assert ret.exit_code == 1
+    assert "Request failed. Check mavros logs" in ret.output
+    cli.call.assert_called_once_with(
         MessageInterval.Request(message_id=33, message_rate=12.5)
     )
 
