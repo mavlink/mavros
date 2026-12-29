@@ -40,6 +40,7 @@ using mavlink::common::msg::MISSION_COUNT;
 using mavlink::common::msg::MISSION_ITEM_INT;
 using mavlink::common::msg::MISSION_REQUEST_INT;
 using mavlink::common::msg::MISSION_REQUEST_LIST;
+using mavlink::common::msg::MISSION_WRITE_PARTIAL_LIST;
 using mavros_msgs::msg::Waypoint;
 using mavros_msgs::srv::WaypointClear;
 using mavros_msgs::srv::WaypointPull;
@@ -452,6 +453,45 @@ TEST_F(MissionFlowTest, partial_push_out_of_range)
   ASSERT_NE(res, nullptr);
   EXPECT_FALSE(res->success);
   EXPECT_EQ(res->wp_transfered, 0u);
+}
+
+// Partial push handshake: end_index is inclusive, the FCU requests all items up to it.
+TEST_F(MissionFlowTest, partial_push_success)
+{
+  auto pull_client = client->create_client<WaypointPull>("/test_mavros_uas/mission/pull");
+  ASSERT_TRUE(pull_client->wait_for_service(5s));
+  auto push_client = client->create_client<WaypointPush>("/test_mavros_uas/mission/push");
+  ASSERT_TRUE(push_client->wait_for_service(5s));
+
+  // only items of a known list can be replaced
+  auto pull = pull_client->async_send_request(std::make_shared<WaypointPull::Request>());
+  EXPECT_EQ(wait_msgid(*out, MISSION_REQUEST_LIST::MSG_ID).msgid, MISSION_REQUEST_LIST::MSG_ID);
+  answer_pull(4);
+  ASSERT_EQ(pull.wait_for(5s), std::future_status::ready);
+  ASSERT_TRUE(pull.get()->success);
+
+  auto req = std::make_shared<WaypointPush::Request>();
+  req->start_index = 1;
+  req->waypoints.push_back(make_wp(enum_value(MAV_CMD::NAV_WAYPOINT), 1, 2, 3));
+  req->waypoints.push_back(make_wp(enum_value(MAV_CMD::NAV_WAYPOINT), 4, 5, 6));
+  auto push = push_client->async_send_request(req);
+
+  auto mmsg = to_mavlink(wait_msgid(*out, MISSION_WRITE_PARTIAL_LIST::MSG_ID));
+  ASSERT_EQ(mmsg.msgid, MISSION_WRITE_PARTIAL_LIST::MSG_ID);
+  MISSION_WRITE_PARTIAL_LIST mwpl{};
+  mavlink::MsgMap map(mmsg);
+  mwpl.deserialize(map);
+  EXPECT_EQ(mwpl.start_index, 1);
+  EXPECT_EQ(mwpl.end_index, 2);
+
+  inject(fcu_request_int(1));
+  inject(fcu_request_int(2));
+  inject(fcu_ack(MAV_MISSION_RESULT::ACCEPTED));
+
+  ASSERT_EQ(push.wait_for(5s), std::future_status::ready);
+  auto res = push.get();
+  EXPECT_TRUE(res->success);
+  EXPECT_EQ(res->wp_transfered, 2u);
 }
 
 // Another client's download running alongside ours: the FCU's replies to it
