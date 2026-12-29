@@ -11,7 +11,7 @@ Automatic acquisition reuses validated cached files before downloading over FTP.
 Core sys_status raw event logging and publication remain unchanged.
 
 
-See [package usage and configuration](../../../mavros_px4_events/README.md).
+See [package usage and configuration](https://github.com/mavlink/mavros/blob/ros2/mavros_px4_events/README.md).
 
 ## Publishers
 - None
