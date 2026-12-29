@@ -582,7 +582,7 @@ void MissionBase::mission_write_partial_list(const uint16_t start_index, const u
   mavlink::common::msg::MISSION_WRITE_PARTIAL_LIST mwpl {};
   uas->msg_set_target(mwpl);
   mwpl.start_index = start_index;
-  mwpl.end_index = end_index;
+  mwpl.end_index = end_index - 1;  // inclusive in MAVLink, one past the last item here
   mwpl.mission_type = enum_value(mission_type);
 
   uas->send_message(mwpl);
