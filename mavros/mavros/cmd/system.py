@@ -149,10 +149,14 @@ def rate(
 @click.option("--id", type=int, metavar="MSGID", required=True, help="message id")
 @click.option("--rate", type=float, metavar="RATE", required=True, help="message rate")
 @pass_client
-def message_interval(client, id, rate):  # noqa A002
+@click.pass_context
+def message_interval(ctx, client, id, rate):  # noqa A002
     """Set message interval."""
     req = MessageInterval.Request(message_id=id, message_rate=rate)
-    client.system.cli_set_message_interval.call(req)
+    ret = client.system.cli_set_message_interval.call(req)
+
+    if not ret.success:
+        fault_echo(ctx, "Request failed. Check mavros logs")
 
 
 def _enum_text(enum_name: str, value: int) -> str:
