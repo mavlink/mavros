@@ -215,7 +215,7 @@ void MAVConnSerial::send_message(const mavlink_message_t * message)
 
     drop_oldest_if_full();
 
-    tx_q.emplace_back(message);
+    tx_q.emplace_back(message, get_status_p());
     if (!tx_in_progress) {
       tx_in_progress = true;
       start_chain = true;

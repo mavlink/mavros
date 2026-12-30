@@ -1049,7 +1049,7 @@ void MAVConnTCPClient::send_message(const mavlink_message_t * message)
 
   log_send(PFX, message);
 
-  enqueue(message);
+  enqueue(message, get_status_p());
 }
 
 void MAVConnTCPClient::send_message(const mavlink::Message & message, const uint8_t source_compid)
@@ -1372,6 +1372,10 @@ void MAVConnTCPServer::do_accept()
           id = sthis->next_peer_id_locked();
           client = std::make_shared<MAVConnTCPClient>(
             sthis->sys_id, sthis->comp_id, sthis->io_context, stream, sthis->options);
+          // Each accepted client has its own parser, timestamp and replay state.
+          if (sthis->signing_enabled) {
+            sthis->copy_signing_to(*client);
+          }
           sthis->client_list.push_back(Client{id, client, false});
         }
       }

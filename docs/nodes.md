@@ -80,6 +80,14 @@ restart.
   stations, e.g. `["udp://127.0.0.1:14555@"]`.
 - `uas_urls` (list of strings, default `[]`) - UAS link URLs, one per UAS/
   vehicle, e.g. `["/uas1", "/uas2"]`.
+- `signing_key` (string, default `""`) - path to a file with a MAVLink v2
+  signing key (32 bytes as 64 hex characters), used by links that do not set
+  `signing_key` in their URL. Never put the key itself in a parameter.
+- `signing_link_id` (int, default `0`) - MAVLink v2 signing link id (0..255)
+  for links that do not set `signing_link_id` in their URL.
+- `accept_unsigned` (bool, default `false`) - accept valid-CRC unsigned frames
+  on signing links that do not set `accept_unsigned` in their URL. Wrong
+  signatures are rejected even when this is true.
 - `rt_sched_fifo_priority` (int, default `0`, read-only) - `SCHED_FIFO` priority
   (1..99) for the router io thread (`router-io`). `0` keeps the default
   scheduler. See [Real-time scheduling](#real-time-scheduling).
@@ -140,6 +148,13 @@ server, the remotes of a UDP socket. A targeted message goes only to the peer
 the target was heard from, a broadcast to all of them. Messages are never sent
 back to the endpoint they came from, so peers of one endpoint do not hear each
 other. See [Connection URLs](connection_urls.md#peers).
+
+Signed endpoints authenticate and re-sign frames according to
+[MAVLink v2 signing](connection_urls.md#mavlink-v2-signing). URL options override
+the Router's `signing_key`, `signing_link_id` and `accept_unsigned` defaults field
+by field. Frames with a bad signature are dropped and not routed; frames with a
+bad CRC are dropped on signed links and never re-signed for a signed destination
+link.
 
 ### mavros::uas::UAS
 
@@ -220,6 +235,10 @@ and configures them to work together (sets `uas_link`, etc.).
 This is the main node. You can disable the GCS proxy by setting an empty URL.
 
     ros2 run mavros mavros_node --ros-args --params-file params.yaml
+
+`fcu_url` and `gcs_url` accept [MAVLink v2 signing](connection_urls.md#mavlink-v2-signing)
+URL options. `mavros_node` also accepts `signing_key`, `signing_link_id` and
+`accept_unsigned` parameters and passes them to the Router as defaults.
 
 Executors
 ---------

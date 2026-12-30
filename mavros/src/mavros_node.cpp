@@ -37,8 +37,11 @@ int main(int argc, char * argv[])
 
   std::string fcu_url, gcs_url, uas_url;
   std::string base_link_frame_id, odom_frame_id, map_frame_id;
+  std::string signing_key;
   int tgt_system = 1, tgt_component = 1;
   int rt_sched_fifo_priority = 0;
+  int signing_link_id = 0;
+  bool accept_unsigned = false;
 
   auto node = std::make_shared<rclcpp::Node>("mavros_node", options);
   exec->add_node(node);
@@ -51,6 +54,9 @@ int main(int argc, char * argv[])
   node->declare_parameter("map_frame", map_frame_id);
   node->declare_parameter("odom_frame", odom_frame_id);
   node->declare_parameter("rt_sched_fifo_priority", rt_sched_fifo_priority);
+  node->declare_parameter("signing_key", signing_key);
+  node->declare_parameter("signing_link_id", signing_link_id);
+  node->declare_parameter("accept_unsigned", accept_unsigned);
 
   node->get_parameter("fcu_url", fcu_url);
   node->get_parameter("gcs_url", gcs_url);
@@ -60,6 +66,9 @@ int main(int argc, char * argv[])
   node->get_parameter("map_frame", map_frame_id);
   node->get_parameter("odom_frame", odom_frame_id);
   node->get_parameter("rt_sched_fifo_priority", rt_sched_fifo_priority);
+  node->get_parameter("signing_key", signing_key);
+  node->get_parameter("signing_link_id", signing_link_id);
+  node->get_parameter("accept_unsigned", accept_unsigned);
 
   uas_url = mavros::utils::format("/uas%d", tgt_system);
 
@@ -80,6 +89,15 @@ int main(int argc, char * argv[])
   {
     std::vector<rclcpp::Parameter> router_params{};
 
+    if (!signing_key.empty()) {
+      router_params.emplace_back("signing_key", signing_key);
+    }
+    if (signing_link_id != 0) {
+      router_params.emplace_back("signing_link_id", static_cast<int64_t>(signing_link_id));
+    }
+    if (accept_unsigned) {
+      router_params.emplace_back("accept_unsigned", accept_unsigned);
+    }
     if (fcu_url != "") {
       router_params.emplace_back("fcu_urls", std::vector<std::string>{fcu_url});
     }

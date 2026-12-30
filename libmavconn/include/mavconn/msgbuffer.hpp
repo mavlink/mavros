@@ -20,6 +20,7 @@
 #define MAVCONN__MSGBUFFER_HPP_
 
 #include <cassert>
+#include <stdexcept>
 
 #include <mavconn/mavlink_dialect.hpp>
 
@@ -51,6 +52,45 @@ struct MsgBuffer
   : pos(0)
   {
     len = mavlink::mavlink_msg_to_send_buffer(data, msg);
+    // paranoic check, it must be less than MAVLINK_MAX_PACKET_LEN
+    assert(len < MAX_SIZE);
+  }
+
+  /**
+   * @brief Buffer constructor from mavlink_message_t with signing state.
+   *
+   * Without outgoing signing the frame is copied as is, including a bad CRC
+   * or unknown message id. With outgoing signing the frame is finalized
+   * again so its header flags, CRC and signature match this link.
+   */
+  MsgBuffer(const mavlink::mavlink_message_t * msg, mavlink::mavlink_status_t * status)
+  : pos(0)
+  {
+    const bool signing = status && status->signing &&
+      (status->signing->flags & MAVLINK_SIGNING_FLAG_SIGN_OUTGOING);
+    if (!signing) {
+      len = mavlink::mavlink_msg_to_send_buffer(data, msg);
+    } else {
+      const auto * entry = mavlink::mavlink_get_msg_entry(msg->msgid);
+      if (!entry) {
+        // Unknown ids cannot be finalized or signed; never send them unsigned.
+        throw std::length_error("cannot sign unknown message id");
+      }
+
+      mavlink::mavlink_message_t out = *msg;
+#ifdef MAVLINK_IFLAG_TARGET32
+      const uint32_t target_sysid =
+        (out.incompat_flags & MAVLINK_IFLAG_TARGET32) ? out.target_sysid : 0;
+      mavlink::mavlink_finalize_message_buffer_target(
+        &out, out.sysid, out.compid, status,
+        entry->min_msg_len, out.len, entry->crc_extra, target_sysid);
+#else
+      mavlink::mavlink_finalize_message_buffer(
+        &out, out.sysid, out.compid, status,
+        entry->min_msg_len, out.len, entry->crc_extra);
+#endif
+      len = mavlink::mavlink_msg_to_send_buffer(data, &out);
+    }
     // paranoic check, it must be less than MAVLINK_MAX_PACKET_LEN
     assert(len < MAX_SIZE);
   }

@@ -182,6 +182,12 @@ public:
     const mavlink_message_t * msg, const Framing framing = Framing::ok,
     peer_t peer = 0);
 
+  //! True if this endpoint's link has MAVLink v2 signing configured.
+  virtual bool has_signing_enabled()
+  {
+    return false;
+  }
+
   /**
    * The object send_message_via() sends through (the link, the publisher).
    *
@@ -283,6 +289,21 @@ public:
     this->declare_parameter<StrV>("fcu_urls", StrV());
     this->declare_parameter<StrV>("gcs_urls", StrV());
     this->declare_parameter<StrV>("uas_urls", StrV());
+
+    rcl_interfaces::msg::ParameterDescriptor signing_key_desc;
+    signing_key_desc.description =
+      "Path to a file with a MAVLink v2 signing key (32 bytes as 64 hex characters) "
+      "used for links that do not set signing_key in their URL";
+    this->declare_parameter<std::string>("signing_key", "", signing_key_desc);
+    rcl_interfaces::msg::ParameterDescriptor signing_link_id_desc;
+    signing_link_id_desc.description =
+      "MAVLink v2 signing link id (0..255) for links that do not set signing_link_id in their URL";
+    this->declare_parameter<int64_t>("signing_link_id", 0, signing_link_id_desc);
+    rcl_interfaces::msg::ParameterDescriptor accept_unsigned_desc;
+    accept_unsigned_desc.description =
+      "Accept unsigned frames on signing links that do not set accept_unsigned in their URL";
+    this->declare_parameter<bool>("accept_unsigned", false, accept_unsigned_desc);
+    load_signing_params();
 
     // Read-only: the io thread starts below, so later changes would not apply.
     rcl_interfaces::msg::ParameterDescriptor rt_desc;
@@ -396,6 +417,17 @@ public:
     return &router_io_runner.io();
   }
 
+  [[nodiscard]] mavconn::SigningOptions get_signing_defaults() const
+  {
+    mavconn::SigningOptions options;
+    if (!signing_key.empty()) {
+      options.key_file = signing_key;
+    }
+    options.link_id = signing_link_id;
+    options.accept_unsigned = accept_unsigned;
+    return options;
+  }
+
 private:
   friend class Endpoint;
   friend class TestRouter;
@@ -428,6 +460,9 @@ private:
   std::atomic<bool> remote_index_dirty{true};
 
   size_t max_remotes_per_peer {1024};
+  std::string signing_key;
+  uint8_t signing_link_id {0};
+  bool accept_unsigned {false};
 
   // Written for every message, by every routing thread: kept off the cache
   // line of the index version and flag above, which the same threads only read.
@@ -464,8 +499,24 @@ private:
   void release_index(std::shared_ptr<const RouteIndex> && index, uint64_t version);
 
   std::once_flag param_init_flag;
+  void load_signing_params()
+  {
+    signing_key = this->get_parameter("signing_key").as_string();
+    const auto link_id = this->get_parameter("signing_link_id").as_int();
+    if (link_id < 0 || link_id > 255) {
+      RCLCPP_ERROR(
+        this->get_logger(), "signing_link_id=%s is outside 0..255, using 0",
+        std::to_string(link_id).c_str());
+      signing_link_id = 0;
+    } else {
+      signing_link_id = static_cast<uint8_t>(link_id);
+    }
+    accept_unsigned = this->get_parameter("accept_unsigned").as_bool();
+  }
+
   void param_init()
   {
+    load_signing_params();
     set_parameters_handle_ptr =
       this->add_on_set_parameters_callback(
       [this](const std::vector<rclcpp::Parameter> & parameters) {
@@ -535,6 +586,7 @@ public:
   bool is_open() override;
   std::pair<bool, std::string> open() override;
   void close() override;
+  bool has_signing_enabled() override;
 
   void send_message(
     const mavlink_message_t * msg, const Framing framing = Framing::ok,

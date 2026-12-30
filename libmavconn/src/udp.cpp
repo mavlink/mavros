@@ -346,7 +346,7 @@ void MAVConnUDP::send_message(const mavlink_message_t * message)
 
   log_send(PFX, message);
 
-  enqueue(PEER_ANY, message);
+  enqueue(PEER_ANY, message, get_status_p());
 }
 
 void MAVConnUDP::send_message_to(PeerId peer, const mavlink_message_t * message)
@@ -366,7 +366,7 @@ void MAVConnUDP::send_message_to(PeerId peer, const mavlink_message_t * message)
   log_send(PFX, message);
 
   // whether the peer still exists is checked when the datagram is sent
-  enqueue(peer, message);
+  enqueue(peer, message, get_status_p());
 }
 
 void MAVConnUDP::send_message(const mavlink::Message & message, const uint8_t source_compid)

@@ -175,6 +175,58 @@ TCP and WebSocket
     and rate limits.
 
 
+MAVLink v2 signing
+------------------
+
+A link can authenticate MAVLink 2 frames with a 32-byte secret key. The key is
+never put in a URL or a parameter: both take a path to a file that contains 64
+hex characters (upper or lower case; surrounding whitespace is ignored). The
+file should only be readable by the MAVROS user. Errors name the file, never
+its contents.
+
+| URL argument | Meaning |
+|--------------|---------|
+| `signing_key=file` | path to the key file. Without it the link is not signed |
+| `signing_link_id=0..255` | link id in outgoing signatures, default `0` |
+| `accept_unsigned=on|off` | accept valid-CRC unsigned frames, default `off` |
+
+```
+udp://0.0.0.0:14550@127.0.0.1:14500?signing_key=/etc/mavros/fcu.key&signing_link_id=1
+tcp-l://0.0.0.0:5760/?signing_key=/etc/mavros/fcu.key&accept_unsigned=on
+```
+
+Strict mode (`accept_unsigned=off`) needs every inbound frame to carry a valid
+signature. Unsigned `RADIO_STATUS` is still accepted because SiK radios inject
+it into the stream. `accept_unsigned=on` accepts frames that are really
+unsigned (valid CRC, no signed flag), but a frame with a wrong signature is
+still rejected. Outgoing frames are always signed on a signed link.
+
+MAVLink 1 frames cannot carry a signature. On a signed link an incoming
+MAVLink 1 frame is treated as unsigned (accepted only with
+`accept_unsigned=on`, or for the `RADIO_STATUS` exception); a MAVLink 1 frame
+forwarded through a signed link is re-finalized as MAVLink 2 and signed.
+MAVLink 1 cannot be selected on a signed link.
+
+The Router parameters `signing_key`, `signing_link_id` and `accept_unsigned`
+set defaults for links (see [Nodes and Launch](nodes.md#mavrosrouterrouter)).
+URL options override them field by field. To leave one link unsigned while
+others are signed, put `signing_key=<file>` in the signed URLs and leave the
+Router parameter empty.
+
+Each link has its own sequence, link id, timestamp and replay state. A forwarded
+frame is finalized again for each signed destination link, so its header signed
+flag, CRC and signature are redone. Frames that failed a signature check are
+dropped and not routed. A frame with a bad CRC is dropped when it arrives on a
+signed link, and is not re-signed for a signed destination link; unsigned links
+keep forwarding bad-CRC frames as before. On a TCP/WebSocket server every
+accepted client gets its own copy of the signing configuration.
+
+The signature timestamp comes from the system clock (10 us units since
+2015-01-01 UTC). A companion computer without an RTC or with a wrong clock can
+have its frames rejected by the peer as too old. Signing authenticates frames;
+it does not encrypt them.
+
+
 IPv6
 ----
 
@@ -281,8 +333,9 @@ The optional `?ids=` tail
 
 Everything after the `?` is a set of query options. `ids` sets the MAVLink
 addresses; the others are `max_peers` and `batch` (see [UDP remotes](#udp-remotes),
-[TCP and WebSocket](#tcp-and-websocket)) and the [TLS arguments](#tls-arguments).
-An unknown option is reported with a warning.
+[TCP and WebSocket](#tcp-and-websocket)), the [signing](#mavlink-v2-signing)
+options and the [TLS arguments](#tls-arguments). An unknown option is reported
+with a warning.
 
 ```
 udp://0.0.0.0:14555@127.0.0.1:14550?ids=1,190

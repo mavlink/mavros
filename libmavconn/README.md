@@ -35,8 +35,14 @@ Note: ids from URL overrides ids given by system\_id & component\_id parameters.
 
 `wss` and `wss-l` need libmavconn built with OpenSSL (`-DMAVCONN_ENABLE_TLS=ON`, the default
 when OpenSSL is found). See [connection URLs](../docs/connection_urls.md) for the TLS
-arguments, the other options (`max_peers`, `batch`), IPv6 addresses, and for how
-peers, reconnects and WebSocket framing work.
+arguments, the other options (`max_peers`, `batch`, `signing_key`,
+`signing_link_id`, `accept_unsigned`), IPv6 addresses, and for how peers,
+reconnects and WebSocket framing work.
+
+MAVLink v2 signing can also be configured through the URL query (`signing_key`
+is a path to a 64-hex-character key file; never put the key itself in a URL).
+`open_url_no_connect()` accepts `SigningOptions` defaults for callers such as
+the Router; URL options override those defaults field by field.
 
 
 Dependencies
