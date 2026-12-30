@@ -663,7 +663,7 @@ public:
       "estimator_status", state_qos, mavros::NonIntraProcessPublisherOptions());
     //! Publish battery state (BATTERY_STATUS).
     batt_pub = node->create_publisher<BatteryMsg>("battery", sensor_qos);
-    //! Publish the complete MAVLink BATTERY_STATUS message.
+    //! Publish supplemental battery telemetry.
     battery_status_pub = node->create_publisher<mavros_msgs::msg::BatteryStatus>(
       "battery_status", sensor_qos);
 
@@ -1256,25 +1256,21 @@ private:
   {
     // PX4.
     using BT = mavlink::common::MAV_BATTERY_TYPE;
+    using BatteryStatus = mavros_msgs::msg::BatteryStatus;
 
-    auto battery_status = mavros_msgs::msg::BatteryStatus();
+    auto battery_status = BatteryStatus();
     battery_status.header.stamp = node->now();
     battery_status.id = bs.id;
     battery_status.battery_function = bs.battery_function;
-    battery_status.type = bs.type;
-
-    battery_status.temperature = bs.temperature;
-    battery_status.voltages = bs.voltages;
-    battery_status.current_battery = bs.current_battery;
-    battery_status.current_consumed = bs.current_consumed;
-    battery_status.energy_consumed = bs.energy_consumed;
-    battery_status.battery_remaining = bs.battery_remaining;
-
-    battery_status.time_remaining = bs.time_remaining;
     battery_status.charge_state = bs.charge_state;
-    battery_status.voltages_ext = bs.voltages_ext;
     battery_status.mode = bs.mode;
     battery_status.fault_bitmask = bs.fault_bitmask;
+    battery_status.charge_consumed = (bs.current_consumed == -1) ? NAN :
+      bs.current_consumed / 1000.0;
+    battery_status.energy_consumed = (bs.energy_consumed == -1) ? NAN :
+      bs.energy_consumed * 100.0;
+    battery_status.time_remaining = (bs.time_remaining == 0) ? NAN :
+      static_cast<double>(bs.time_remaining);
 
     battery_status_pub->publish(battery_status);
 
@@ -1287,8 +1283,21 @@ private:
     batt_msg.capacity = NAN;
     batt_msg.design_capacity = NAN;
     batt_msg.percentage = (bs.battery_remaining == -1) ? NAN : bs.battery_remaining / 100.0f;
-    batt_msg.power_supply_status = BatteryMsg::POWER_SUPPLY_STATUS_DISCHARGING;
+
+    // Only CHARGING describes charging activity; zero keeps the legacy default.
+    batt_msg.power_supply_status = (bs.charge_state == BatteryStatus::CHARGE_STATE_CHARGING) ?
+      BatteryMsg::POWER_SUPPLY_STATUS_CHARGING : BatteryMsg::POWER_SUPPLY_STATUS_DISCHARGING;
+
+    // BatteryState can report one health value. Prefer specific temperature
+    // faults over a generic cell failure; the companion retains every flag.
     batt_msg.power_supply_health = BatteryMsg::POWER_SUPPLY_HEALTH_UNKNOWN;
+    if (bs.fault_bitmask & BatteryStatus::FAULT_OVER_TEMPERATURE) {
+      batt_msg.power_supply_health = BatteryMsg::POWER_SUPPLY_HEALTH_OVERHEAT;
+    } else if (bs.fault_bitmask & BatteryStatus::FAULT_UNDER_TEMPERATURE) {
+      batt_msg.power_supply_health = BatteryMsg::POWER_SUPPLY_HEALTH_COLD;
+    } else if (bs.fault_bitmask & BatteryStatus::FAULT_CELL_FAIL) {
+      batt_msg.power_supply_health = BatteryMsg::POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+    }
 
     switch (bs.type) {
       // [[[cog:
