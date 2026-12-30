@@ -384,6 +384,13 @@ if(BUILD_TESTING)
     ${sensor_msgs_TARGETS}
   )
 
+  ament_add_gtest(mavros-plugin-imu-mag test/test_imu_mag.cpp)
+  target_link_libraries(mavros-plugin-imu-mag
+    mavros
+    ${mavros_msgs_TARGETS}
+    ${sensor_msgs_TARGETS}
+  )
+
   ament_add_gtest(mavros-plugin-local-position-cov test/test_local_position_covariance.cpp)
   target_link_libraries(mavros-plugin-local-position-cov
     mavros
