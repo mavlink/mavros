@@ -1049,9 +1049,31 @@
         }
       },
       {
+        "name": "~/mag2",
+        "type_name": "sensor_msgs::msg::MagneticField",
+        "line": 129,
+        "description": "Publish magnetic field data of the second compass (SCALED_IMU2).",
+        "qos": {
+          "kind": "named",
+          "name": "SensorDataQoS",
+          "var": "sensor_qos"
+        }
+      },
+      {
+        "name": "~/mag3",
+        "type_name": "sensor_msgs::msg::MagneticField",
+        "line": 131,
+        "description": "Publish magnetic field data of the third compass (SCALED_IMU3).",
+        "qos": {
+          "kind": "named",
+          "name": "SensorDataQoS",
+          "var": "sensor_qos"
+        }
+      },
+      {
         "name": "~/temperature_imu",
         "type_name": "sensor_msgs::msg::Temperature",
-        "line": 129,
+        "line": 133,
         "description": "Publish IMU temperature (HIGHRES_IMU).",
         "qos": {
           "kind": "named",
@@ -1062,7 +1084,7 @@
       {
         "name": "~/temperature_baro",
         "type_name": "sensor_msgs::msg::Temperature",
-        "line": 133,
+        "line": 137,
         "description": "Publish barometer temperature (SCALED_PRESSURE).",
         "qos": {
           "kind": "named",
@@ -1073,7 +1095,7 @@
       {
         "name": "~/static_pressure",
         "type_name": "sensor_msgs::msg::FluidPressure",
-        "line": 137,
+        "line": 141,
         "description": "Publish absolute (static) pressure (SCALED_PRESSURE / HIGHRES_IMU).",
         "qos": {
           "kind": "named",
@@ -1084,7 +1106,7 @@
       {
         "name": "~/diff_pressure",
         "type_name": "sensor_msgs::msg::FluidPressure",
-        "line": 141,
+        "line": 145,
         "description": "Publish differential pressure (SCALED_PRESSURE / HIGHRES_IMU).",
         "qos": {
           "kind": "named",
@@ -1140,7 +1162,7 @@
         "message_name": "ATTITUDE",
         "msg_id_expr": "mavlink::common::msg::ATTITUDE::MSG_ID",
         "dialect": "common",
-        "line": 369,
+        "line": 400,
         "msg_id": 30
       },
       {
@@ -1149,7 +1171,7 @@
         "message_name": "ATTITUDE_QUATERNION",
         "msg_id_expr": "mavlink::common::msg::ATTITUDE_QUATERNION::MSG_ID",
         "dialect": "common",
-        "line": 424,
+        "line": 455,
         "msg_id": 31
       },
       {
@@ -1158,7 +1180,7 @@
         "message_name": "ATTITUDE_QUATERNION_COV",
         "msg_id_expr": "mavlink::common::msg::ATTITUDE_QUATERNION_COV::MSG_ID",
         "dialect": "common",
-        "line": 474,
+        "line": 505,
         "msg_id": 61
       },
       {
@@ -1167,7 +1189,7 @@
         "message_name": "HIGHRES_IMU",
         "msg_id_expr": "mavlink::common::msg::HIGHRES_IMU::MSG_ID",
         "dialect": "common",
-        "line": 512,
+        "line": 543,
         "msg_id": 105
       },
       {
@@ -1176,7 +1198,7 @@
         "message_name": "RAW_IMU",
         "msg_id_expr": "mavlink::common::msg::RAW_IMU::MSG_ID",
         "dialect": "common",
-        "line": 604,
+        "line": 635,
         "msg_id": 27
       },
       {
@@ -1185,8 +1207,26 @@
         "message_name": "SCALED_IMU",
         "msg_id_expr": "mavlink::common::msg::SCALED_IMU::MSG_ID",
         "dialect": "common",
-        "line": 662,
+        "line": 693,
         "msg_id": 26
+      },
+      {
+        "handler": "handle_scaled_imu2",
+        "message_type": "mavlink::common::msg::SCALED_IMU2",
+        "message_name": "SCALED_IMU2",
+        "msg_id_expr": "mavlink::common::msg::SCALED_IMU2::MSG_ID",
+        "dialect": "common",
+        "line": 735,
+        "msg_id": 116
+      },
+      {
+        "handler": "handle_scaled_imu3",
+        "message_type": "mavlink::common::msg::SCALED_IMU3",
+        "message_name": "SCALED_IMU3",
+        "msg_id_expr": "mavlink::common::msg::SCALED_IMU3::MSG_ID",
+        "dialect": "common",
+        "line": 748,
+        "msg_id": 129
       },
       {
         "handler": "handle_scaled_pressure",
@@ -1194,7 +1234,7 @@
         "message_name": "SCALED_PRESSURE",
         "msg_id_expr": "mavlink::common::msg::SCALED_PRESSURE::MSG_ID",
         "dialect": "common",
-        "line": 702,
+        "line": 759,
         "msg_id": 29
       }
     ],
