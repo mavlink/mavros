@@ -566,6 +566,7 @@ public:
     version_retries(RETRIES_COUNT),
     disable_diag(false),
     has_battery_status0(false),
+    has_hwstatus(false),
     battery_voltage(NAN)
   {
     batt_diag.reserve(MAX_NR_BATTERY_STATUS);
@@ -611,6 +612,7 @@ public:
           uas->diagnostic_updater.removeByName(sys_diag.getName());
           uas->diagnostic_updater.removeByName(mem_diag.getName());
           uas->diagnostic_updater.removeByName(hwst_diag.getName());
+          has_hwstatus = false;
           for (auto & d : batt_diag) {
             uas->diagnostic_updater.removeByName(d.getName());
           }
@@ -775,6 +777,7 @@ private:
   int version_retries;
   bool disable_diag;
   bool has_battery_status0;
+  std::atomic<bool> has_hwstatus;
   float battery_voltage;
   std::vector<double> min_voltage;
 
@@ -1199,6 +1202,11 @@ private:
     plugin::filter::SystemAndOk filter [[maybe_unused]])
   {
     hwst_diag.set(hwst.Vcc, hwst.I2Cerr);
+
+    // ArduPilot does not send HWSTATUS by default since 4.4, so wait for the first one.
+    if (!disable_diag && !has_hwstatus.exchange(true)) {
+      uas->diagnostic_updater.add(hwst_diag);
+    }
   }
 
   void handle_autopilot_version(
@@ -1518,12 +1526,12 @@ private:
     }
 
     // add/remove APM diag tasks
-    if (connected && disable_diag && uas->is_ardupilotmega()) {
+    if (connected && !disable_diag && uas->is_ardupilotmega()) {
       uas->diagnostic_updater.add(mem_diag);
-      uas->diagnostic_updater.add(hwst_diag);
     } else {
       uas->diagnostic_updater.removeByName(mem_diag.getName());
       uas->diagnostic_updater.removeByName(hwst_diag.getName());
+      has_hwstatus = false;
     }
 
     if (!connected) {
