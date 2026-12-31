@@ -19,7 +19,7 @@ from mavros_msgs.msg import ParamEvent
 from ..param import MavProxyParam, MissionPlannerParam, ParamFile, QGroundControlParam
 from ..utils import parameter_from_parameter_value
 from . import CliClient, cli, pass_client
-from .utils import apply_options
+from .utils import apply_options, fault_echo
 
 
 @cli.group()
@@ -110,13 +110,16 @@ def load(client, file_format, file_):
 )
 @click.argument("file_", type=click.File("w"), metavar="FILE")
 @pass_client
-def dump(client, file_format, force, file_):
+@click.pass_context
+def dump(ctx, client, file_format, force, file_):
     """Dump parameters to file."""
     # NOTE(vooon): hidden magic - create ParamDict and get ref
     values = client.param.values
 
     if force:
-        client.param.call_pull(force_pull=True)
+        response = client.param.call_pull(force_pull=True)
+        if not response.success:
+            fault_echo(ctx, "Request failed. Check mavros logs")
 
     client.verbose_echo(f"Parameters received: {len(values)}")
 

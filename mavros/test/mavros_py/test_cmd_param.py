@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from mavros_msgs.msg import ParamEvent
+from mavros_msgs.srv import ParamPull
 from rclpy.parameter import Parameter
 
 import mavros.cmd.param as param_module
@@ -289,10 +290,28 @@ def test_dump_leaves_out_not_numbers(mav, local, values):
 
 
 def test_dump_force_pulls(mav, local, values):
+    mav.client.param.call_pull.return_value = ParamPull.Response(
+        success=True, param_received=2
+    )
+
     ret = mav("param", "dump", "--force", "out.parm")
 
     assert ret.exit_code == 0, ret.output
     mav.client.param.call_pull.assert_called_once_with(force_pull=True)
+
+
+def test_dump_force_pull_failed_keeps_file(mav, local, values):
+    out = local / "out.parm"
+    out.write_text("old parameters\n")
+    mav.client.param.call_pull.return_value = ParamPull.Response(
+        success=False, param_received=0
+    )
+
+    ret = mav("param", "dump", "--force", "out.parm")
+
+    assert ret.exit_code == 1
+    assert "Request failed" in ret.output
+    assert out.read_text() == "old parameters\n"
 
 
 def test_dump_qgc_has_target_ids(mav, local, values):
