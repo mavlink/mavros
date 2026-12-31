@@ -217,7 +217,8 @@ def idl_decl_enum(ename, pfx="", bsz=8):
 
     cog.outl("# " + ename)
     for k, e in enum:
-        sn = e.name[len(ename) + 1 :]
+        # Some MAVLink entries omit the MAV_ prefix from their enum name.
+        sn = e.name.removeprefix("MAV_").removeprefix(ename.removeprefix("MAV_") + "_")
         l = "uint{bsz} {pfx}{sn} = {k}".format(**locals())
         if e.description:
             l += " " * (40 - len(l)) + " # " + clear_desc(e.description)

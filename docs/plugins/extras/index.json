@@ -1018,21 +1018,21 @@
       },
       {
         "argument": "msg",
-        "message_type": "mavlink::common::msg::GIMBAL_MANAGER_SET_PITCHYAW",
-        "message_name": "GIMBAL_MANAGER_SET_PITCHYAW",
-        "msg_id_expr": "mavlink::common::msg::GIMBAL_MANAGER_SET_PITCHYAW::MSG_ID",
-        "dialect": "common",
-        "line": 512,
-        "msg_id": 287
-      },
-      {
-        "argument": "msg",
         "message_type": "mavlink::common::msg::GIMBAL_MANAGER_SET_MANUAL_CONTROL",
         "message_name": "GIMBAL_MANAGER_SET_MANUAL_CONTROL",
         "msg_id_expr": "mavlink::common::msg::GIMBAL_MANAGER_SET_MANUAL_CONTROL::MSG_ID",
         "dialect": "common",
         "line": 536,
         "msg_id": 288
+      },
+      {
+        "argument": "msg",
+        "message_type": "mavlink::common::msg::GIMBAL_MANAGER_SET_PITCHYAW",
+        "message_name": "GIMBAL_MANAGER_SET_PITCHYAW",
+        "msg_id_expr": "mavlink::common::msg::GIMBAL_MANAGER_SET_PITCHYAW::MSG_ID",
+        "dialect": "common",
+        "line": 512,
+        "msg_id": 287
       }
     ]
   },

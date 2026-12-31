@@ -45,6 +45,7 @@ public:
   rclcpp::Node::SharedPtr node;
   std::vector<rclcpp::SubscriptionBase::SharedPtr> subs;
   std::shared_ptr<TopicCapture<BatteryMsg>> battery;
+  std::shared_ptr<TopicCapture<mavros_msgs::msg::BatteryStatus>> battery_status_capture;
 
   void SetUp() override
   {
@@ -57,6 +58,8 @@ public:
 
     battery = mavros::uas::capture_topic<BatteryMsg>(
       node, "battery", subs, rclcpp::SensorDataQoS());
+    battery_status_capture = mavros::uas::capture_topic<mavros_msgs::msg::BatteryStatus>(
+      node, "battery_status", subs, rclcpp::SensorDataQoS());
 
     add_node(uas);
     add_node(node);
@@ -100,6 +103,105 @@ public:
   }
 };
 
+TEST_F(BatteryUnknownTest, battery_status_scales_supplemental_telemetry)
+{
+  auto status = battery_status(3, 525, 76);
+  using BatteryStatus = mavros_msgs::msg::BatteryStatus;
+  status.battery_function = BatteryStatus::FUNCTION_PROPULSION;
+  status.voltages = {4100, 4101, 4102, 4103, 4104, 4105, 4106, 4107, 4108, 4109};
+  status.current_consumed = 1234;
+  status.energy_consumed = 2456;
+  status.time_remaining = 900;
+  status.charge_state = BatteryStatus::CHARGE_STATE_FAILED;
+  status.mode = BatteryStatus::MODE_AUTO_DISCHARGING;
+  status.fault_bitmask = BatteryStatus::FAULT_CELL_FAIL | BatteryStatus::FAULT_DEEP_DISCHARGE;
+
+  inject(status);
+  ASSERT_TRUE(battery_status_capture->wait_for(1));
+  const auto received = battery_status_capture->snapshot().back();
+
+  ASSERT_TRUE(battery->wait_for(1));
+  const auto state = battery->snapshot().back();
+  EXPECT_EQ(received.header.stamp, state.header.stamp);
+  EXPECT_EQ(received.id, status.id);
+  EXPECT_EQ(state.location, "id3");
+  EXPECT_EQ(received.battery_function, status.battery_function);
+  EXPECT_DOUBLE_EQ(received.charge_consumed, 1.234);
+  EXPECT_DOUBLE_EQ(received.energy_consumed, 245600.0);
+  EXPECT_DOUBLE_EQ(received.time_remaining, 900.0);
+  EXPECT_EQ(received.charge_state, status.charge_state);
+  EXPECT_EQ(received.mode, status.mode);
+  EXPECT_EQ(received.fault_bitmask, status.fault_bitmask);
+  EXPECT_EQ(state.power_supply_status, BatteryMsg::POWER_SUPPLY_STATUS_DISCHARGING);
+  EXPECT_EQ(state.power_supply_health, BatteryMsg::POWER_SUPPLY_HEALTH_UNSPEC_FAILURE);
+}
+
+TEST_F(BatteryUnknownTest, battery_status_reports_nan_without_voltage)
+{
+  auto status = battery_status(1, -1, -1);
+  status.current_consumed = -1;
+  status.energy_consumed = -1;
+  status.time_remaining = 0;
+
+  inject(status);
+  ASSERT_TRUE(battery_status_capture->wait_for(1));
+  const auto received = battery_status_capture->snapshot().back();
+
+  EXPECT_EQ(received.id, status.id);
+  EXPECT_TRUE(std::isnan(received.charge_consumed));
+  EXPECT_TRUE(std::isnan(received.energy_consumed));
+  EXPECT_TRUE(std::isnan(received.time_remaining));
+  EXPECT_FALSE(battery->wait_for(1, std::chrono::milliseconds(300)));
+
+  status.current_consumed = 0;
+  status.energy_consumed = 0;
+  inject(status);
+  ASSERT_TRUE(battery_status_capture->wait_for(2));
+  const auto zero = battery_status_capture->snapshot().back();
+  EXPECT_DOUBLE_EQ(zero.charge_consumed, 0.0);
+  EXPECT_DOUBLE_EQ(zero.energy_consumed, 0.0);
+}
+
+TEST_F(BatteryUnknownTest, battery_status_maps_ros_status_and_health)
+{
+  using BatteryStatus = mavros_msgs::msg::BatteryStatus;
+  const struct
+  {
+    uint8_t charge_state;
+    uint32_t fault_bitmask;
+    uint8_t expected_status;
+    uint8_t expected_health;
+  } cases[] = {
+    {0, 0, BatteryMsg::POWER_SUPPLY_STATUS_DISCHARGING, BatteryMsg::POWER_SUPPLY_HEALTH_UNKNOWN},
+    {BatteryStatus::CHARGE_STATE_CHARGING, 0,
+      BatteryMsg::POWER_SUPPLY_STATUS_CHARGING, BatteryMsg::POWER_SUPPLY_HEALTH_UNKNOWN},
+    {BatteryStatus::CHARGE_STATE_FAILED, 0,
+      BatteryMsg::POWER_SUPPLY_STATUS_DISCHARGING, BatteryMsg::POWER_SUPPLY_HEALTH_UNSPEC_FAILURE},
+    {BatteryStatus::CHARGE_STATE_UNHEALTHY, BatteryStatus::FAULT_UNDER_TEMPERATURE,
+      BatteryMsg::POWER_SUPPLY_STATUS_DISCHARGING, BatteryMsg::POWER_SUPPLY_HEALTH_COLD},
+    {BatteryStatus::CHARGE_STATE_FAILED,
+      BatteryStatus::FAULT_OVER_TEMPERATURE | BatteryStatus::FAULT_UNDER_TEMPERATURE |
+      BatteryStatus::FAULT_CELL_FAIL,
+      BatteryMsg::POWER_SUPPLY_STATUS_DISCHARGING, BatteryMsg::POWER_SUPPLY_HEALTH_OVERHEAT},
+    {BatteryStatus::CHARGE_STATE_UNHEALTHY, BatteryStatus::FAULT_OVER_CURRENT,
+      BatteryMsg::POWER_SUPPLY_STATUS_DISCHARGING, BatteryMsg::POWER_SUPPLY_HEALTH_UNKNOWN},
+  };
+
+  auto status = battery_status(1, 500, 80);
+  status.voltages[0] = 12000;
+  size_t count = 0;
+  for (const auto & test : cases) {
+    SCOPED_TRACE(count);
+    status.charge_state = test.charge_state;
+    status.fault_bitmask = test.fault_bitmask;
+    inject(status);
+    ASSERT_TRUE(battery->wait_for(++count));
+    const auto state = battery->snapshot().back();
+    EXPECT_EQ(state.power_supply_status, test.expected_status);
+    EXPECT_EQ(state.power_supply_health, test.expected_health);
+  }
+}
+
 // SYS_STATUS with a real voltage but unknown current / remaining.
 TEST_F(BatteryUnknownTest, sys_status_unknown_current_and_percentage_are_nan)
 {
@@ -111,6 +213,7 @@ TEST_F(BatteryUnknownTest, sys_status_unknown_current_and_percentage_are_nan)
   EXPECT_TRUE(std::isnan(b.percentage));
   EXPECT_TRUE(std::isnan(b.temperature));
   EXPECT_FLOAT_EQ(b.voltage, 12.0f);
+  EXPECT_FALSE(battery_status_capture->wait_for(1, std::chrono::milliseconds(300)));
 }
 
 TEST_F(BatteryUnknownTest, battery_temperature_is_celsius_or_nan)

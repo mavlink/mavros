@@ -49,5 +49,5 @@ Also publishes gimbal pose to TF when parameter tf_send==true
 ## MAVLink Publications
 - [`GIMBAL_DEVICE_SET_ATTITUDE`](https://mavlink.io/en/messages/common.html#GIMBAL_DEVICE_SET_ATTITUDE) [arg: `msg`, dialect: common, msg_id: 284, id: `mavlink::common::msg::GIMBAL_DEVICE_SET_ATTITUDE::MSG_ID`]
 - [`GIMBAL_MANAGER_SET_ATTITUDE`](https://mavlink.io/en/messages/common.html#GIMBAL_MANAGER_SET_ATTITUDE) [arg: `msg`, dialect: common, msg_id: 282, id: `mavlink::common::msg::GIMBAL_MANAGER_SET_ATTITUDE::MSG_ID`]
-- [`GIMBAL_MANAGER_SET_PITCHYAW`](https://mavlink.io/en/messages/common.html#GIMBAL_MANAGER_SET_PITCHYAW) [arg: `msg`, dialect: common, msg_id: 287, id: `mavlink::common::msg::GIMBAL_MANAGER_SET_PITCHYAW::MSG_ID`]
 - [`GIMBAL_MANAGER_SET_MANUAL_CONTROL`](https://mavlink.io/en/messages/common.html#GIMBAL_MANAGER_SET_MANUAL_CONTROL) [arg: `msg`, dialect: common, msg_id: 288, id: `mavlink::common::msg::GIMBAL_MANAGER_SET_MANUAL_CONTROL::MSG_ID`]
+- [`GIMBAL_MANAGER_SET_PITCHYAW`](https://mavlink.io/en/messages/common.html#GIMBAL_MANAGER_SET_PITCHYAW) [arg: `msg`, dialect: common, msg_id: 287, id: `mavlink::common::msg::GIMBAL_MANAGER_SET_PITCHYAW::MSG_ID`]

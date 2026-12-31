@@ -19,6 +19,7 @@ Implements the
 - `sys_status` [type: [mavros_msgs::msg::SysStatus](https://docs.ros.org/en/rolling/p/mavros_msgs/msg/SysStatus.html), qos: [StateQoS](../qos.md#stateqos "StateQoS QoS profile")] - Publish system and battery status (SYS_STATUS).
 - `estimator_status` [type: [mavros_msgs::msg::EstimatorStatus](https://docs.ros.org/en/rolling/p/mavros_msgs/msg/EstimatorStatus.html), qos: [StateQoS](../qos.md#stateqos "StateQoS QoS profile")] - Publish estimator status flags (ESTIMATOR_STATUS).
 - `battery` [type: [sensor_msgs::msg::BatteryState](https://docs.ros.org/en/rolling/p/sensor_msgs/msg/BatteryState.html), qos: [SensorDataQoS](../qos.md#sensordataqos "SensorDataQoS QoS profile")] - Publish battery state (BATTERY_STATUS).
+- `battery_status` [type: [mavros_msgs::msg::BatteryStatus](https://docs.ros.org/en/rolling/p/mavros_msgs/msg/BatteryStatus.html), qos: [SensorDataQoS](../qos.md#sensordataqos "SensorDataQoS QoS profile")] - Publish supplemental battery telemetry.
 - `statustext/recv` [type: [mavros_msgs::msg::StatusText](https://docs.ros.org/en/rolling/p/mavros_msgs/msg/StatusText.html), qos: [SensorDataQoS](../qos.md#sensordataqos "SensorDataQoS QoS profile")] - Publish status text received from the FCU (STATUSTEXT).
 - `status_event` [type: [mavros_msgs::msg::StatusEvent](https://docs.ros.org/en/rolling/p/mavros_msgs/msg/StatusEvent.html), qos: [SensorDataQoS](../qos.md#sensordataqos "SensorDataQoS QoS profile")] - Publish status events received from the FCU (EVENT).
 

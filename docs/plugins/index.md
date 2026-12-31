@@ -17,7 +17,7 @@ messages it subscribes to and publishes.
 | [`geofence`](std/geofence.md) | Geofence manipulation plugin | 1 | — | 3 | — | 6/10 |
 | [`global_position`](std/global_position.md) | Global position plugin. | 9 | 2 | — | — | 4/1 |
 | [`home_position`](std/home_position.md) | home position plugin. | 1 | 1 | 1 | 1 | 1/1 |
-| [`imu`](std/imu.md) | IMU and attitude data publication plugin | 8 | — | — | — | 7/0 |
+| [`imu`](std/imu.md) | IMU and attitude data publication plugin | 10 | — | — | — | 9/0 |
 | [`local_position`](std/local_position.md) | Local position plugin. | 7 | — | — | — | 3/0 |
 | [`manual_control`](std/manual_control.md) | Manual Control plugin | 1 | 1 | — | — | 1/1 |
 | [`nav_controller_output`](std/nav_controller_output.md) | nav controller output plugin. | 1 | — | — | — | 1/0 |
@@ -30,7 +30,7 @@ messages it subscribes to and publishes.
 | [`setpoint_raw`](std/setpoint_raw.md) | Setpoint RAW plugin | 3 | 3 | — | — | 3/3 |
 | [`setpoint_trajectory`](std/setpoint_trajectory.md) | Setpoint TRAJECTORY plugin | 1 | 1 | 1 | — | 0/1 |
 | [`setpoint_velocity`](std/setpoint_velocity.md) | Setpoint velocity plugin | — | 2 | — | — | 0/1 |
-| [`sys_status`](std/sys_status.md) | System status plugin. | 7 | 1 | 4 | 1 | 10/4 |
+| [`sys_status`](std/sys_status.md) | System status plugin. | 8 | 1 | 4 | 1 | 10/4 |
 | [`sys_time`](std/sys_time.md) | System time plugin | 2 | — | — | — | 2/2 |
 | [`waypoint`](std/waypoint.md) | Mission manipulation plugin | 3 | — | 4 | — | 8/10 |
 | [`wind_estimation`](std/wind_estimation.md) | Wind estimation plugin. | 1 | — | — | — | 2/0 |
@@ -49,7 +49,7 @@ messages it subscribes to and publishes.
 | [`esc_status`](extras/esc_status.md) | ESC status plugin | 2 | — | — | — | 2/0 |
 | [`esc_telemetry`](extras/esc_telemetry.md) | ESC telemetry plugin | 1 | — | — | — | 3/0 |
 | [`fake_gps`](extras/fake_gps.md) | Fake GPS plugin. | — | 4 | — | — | 0/2 |
-| [`gimbal_control`](extras/gimbal_control.md) | Gimbal Control Plugin | 4 | 4 | 6 | 1 | 4/3 |
+| [`gimbal_control`](extras/gimbal_control.md) | Gimbal Control Plugin | 4 | 4 | 6 | 1 | 4/4 |
 | [`gps_input`](extras/gps_input.md) | GPS_INPUT GPS plugin. | — | 1 | — | — | 0/1 |
 | [`gps_rtk`](extras/gps_rtk.md) | GPS RTK plugin | 1 | 1 | — | — | 1/1 |
 | [`gps_status`](extras/gps_status.md) | Mavlink GPS status plugin. | 4 | — | — | — | 4/0 |
