@@ -41,6 +41,9 @@
 #include "mavconn/tcp.hpp"
 #include "mavconn/thread_utils.hpp"
 #include "mavconn/udp.hpp"
+#if __has_include("../src/encoding.hpp")
+#include "../src/encoding.hpp"
+#endif
 #include "../src/stream.hpp"
 #include "../src/ws.hpp"
 
@@ -2100,7 +2103,7 @@ static std::string write_temp_key(const std::string & tag, const std::string & c
 
 template<typename M>
 static mavlink_message_t raw_message(
-  const M & msg, uint8_t sysid = 1, uint8_t compid = 1, bool v1 = false)
+  const M & msg, uint8_t sysid = 1, uint8_t compid = 1, bool v1 = false, uint8_t seq = 0)
 {
   mavlink_message_t out {};
   mavlink::MsgMap map(out);
@@ -2109,6 +2112,7 @@ static mavlink_message_t raw_message(
   msg.serialize(map);
   const auto & mi = msg.get_message_info();
   mavlink::mavlink_status_t status {};
+  status.current_tx_seq = seq;
   if (v1) {
     status.flags |= MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
   }
@@ -2123,6 +2127,23 @@ static std::vector<uint8_t> frame_bytes(const mavlink_message_t & msg)
   bytes.resize(mavlink::mavlink_msg_to_send_buffer(bytes.data(), &msg));
   return bytes;
 }
+
+#if __has_include("../src/encoding.hpp")
+TEST(ENCODING, hex_decode)
+{
+  std::array<uint8_t, 4> out {};
+  EXPECT_TRUE(hex_decode("00aAfF10", out.data(), out.size()));
+  EXPECT_EQ((std::array<uint8_t, 4>{0x00, 0xaa, 0xff, 0x10}), out);
+
+  out = {1, 2, 3, 4};
+  EXPECT_FALSE(hex_decode("00aAfF1", out.data(), out.size()));
+  EXPECT_FALSE(hex_decode("00aAfF100", out.data(), out.size()));
+  EXPECT_FALSE(hex_decode("00aAgF10", out.data(), out.size()));
+  EXPECT_EQ((std::array<uint8_t, 4>{1, 2, 3, 4}), out);
+  EXPECT_FALSE(hex_decode("00aAfF10", nullptr, out.size()));
+  EXPECT_TRUE(hex_decode("", nullptr, 0));
+}
+#endif
 
 static mavlink::common::msg::HEARTBEAT test_heartbeat()
 {
@@ -2344,6 +2365,46 @@ TEST(SIGNING, url_options_validate_query_and_key_files)
     "&signing_link_id=255&accept_unsigned=off");
   boundary->close();
 
+#if __has_include("../src/encoding.hpp")
+  SigningOptions no_key_defaults;
+  no_key_defaults.link_id = 5;
+  no_key_defaults.accept_unsigned = true;
+  auto plain = MAVConnInterface::open_url_no_connect(
+    "udp://127.0.0.1:45122@/", 1, MAV_COMP_ID_UDP_BRIDGE, nullptr, no_key_defaults);
+  EXPECT_FALSE(plain->is_signing_enabled());
+  plain->close();
+
+  SigningOptions keyed_defaults;
+  keyed_defaults.key_file = valid_path;
+  auto keyed = MAVConnInterface::open_url_no_connect(
+    "udp://127.0.0.1:45123@/?signing_link_id=7&accept_unsigned=true",
+    1, MAV_COMP_ID_UDP_BRIDGE, nullptr, keyed_defaults);
+  EXPECT_TRUE(keyed->is_signing_enabled());
+  keyed->close();
+
+  auto truthy = MAVConnInterface::open_url_no_connect(
+    "udp://127.0.0.1:45124@/?signing_key=" + valid_path + "&accept_unsigned=1");
+  EXPECT_TRUE(truthy->is_signing_enabled());
+  truthy->close();
+  auto falsy = MAVConnInterface::open_url_no_connect(
+    "udp://127.0.0.1:45125@/?signing_key=" + valid_path + "&accept_unsigned=false");
+  EXPECT_TRUE(falsy->is_signing_enabled());
+  falsy->close();
+#endif
+
+  EXPECT_THROW(
+    {
+      (void)MAVConnInterface::open_url_no_connect(
+        "udp://127.0.0.1:45118@/?signing_link_id=1");
+    },
+    DeviceError);
+  EXPECT_THROW(
+    {
+      (void)MAVConnInterface::open_url_no_connect(
+        "udp://127.0.0.1:45118@/?accept_unsigned=on");
+    },
+    DeviceError);
+
   EXPECT_THROW(
     {
       (void)MAVConnInterface::open_url_no_connect("udp://127.0.0.1:45118@/?signing_key=");
@@ -2493,6 +2554,203 @@ TEST(SIGNING, tcp_l_server_signs_and_verifies_clients)
   unsigned_client->close();
   client->close();
   server->close();
+  ::unlink(key_path.c_str());
+}
+
+TEST(SIGNING, long_running_link_reaches_fresh_receiver)
+{
+  const std::array<uint8_t, 32> key {0x19, 0x19, 0x19, 0x19, 0x19, 0x19, 0x19, 0x19,
+    0x19, 0x19, 0x19, 0x19, 0x19, 0x19, 0x19, 0x19, 0x19, 0x19, 0x19, 0x19, 0x19, 0x19, 0x19, 0x19,
+    0x19, 0x19, 0x19, 0x19, 0x19, 0x19, 0x19, 0x19};
+  std::mutex mutex;
+  std::condition_variable cond;
+  auto got = false;
+  auto framing = Framing::incomplete;
+
+  auto receiver = std::make_shared<MAVConnUDP>(42, 200, "0.0.0.0", 45130);
+  receiver->setup_signing(key, true, 1);
+  receiver->connect(
+    [&](const mavlink_message_t *, const Framing msg_framing) {
+      std::lock_guard<std::mutex> lock(mutex);
+      framing = msg_framing;
+      got = true;
+      cond.notify_all();
+    });
+
+  auto sender = std::make_shared<MAVConnUDP>(44, 200, "0.0.0.0", 45131, "localhost", 45130);
+  sender->setup_signing(key, true, 2, 1U);
+  sender->connect(MAVConnInterface::ReceivedCb());
+
+  send_heartbeat(sender.get());
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    ASSERT_TRUE(cond.wait_for(lock, std::chrono::seconds(2), [&]() {return got;}));
+  }
+  EXPECT_EQ(framing, Framing::ok);
+
+  sender->close();
+  receiver->close();
+}
+
+TEST(SIGNING, forwarded_raw_frames_keep_sequence)
+{
+  const std::array<uint8_t, 32> key {0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29,
+    0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29,
+    0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29, 0x29};
+  const std::string key_path = write_temp_key("sequence", key_to_hex(key));
+
+  std::mutex mutex;
+  std::condition_variable cond;
+  std::vector<uint8_t> seqs;
+  auto receiver = MAVConnInterface::open_url_no_connect(
+    "udp://127.0.0.1:45132@/?signing_key=" + key_path + "&signing_link_id=1");
+  receiver->connect(
+    [&](const mavlink_message_t * msg, const Framing framing) {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (framing == Framing::ok) {
+        seqs.push_back(msg->seq);
+      }
+      cond.notify_all();
+    });
+  auto sender = MAVConnInterface::open_url_no_connect(
+    "udp://127.0.0.1:45133@127.0.0.1:45132/?signing_key=" + key_path +
+    "&signing_link_id=2");
+  sender->connect(MAVConnInterface::ReceivedCb());
+
+  const auto hb = test_heartbeat();
+  const std::array<uint8_t, 4> want {10, 20, 11, 21};
+  for (size_t i = 0; i < want.size(); i++) {
+    auto raw = raw_message(hb, (i % 2) ? 2 : 1, 1, false, want[i]);
+    sender->send_message(&raw);
+  }
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    ASSERT_TRUE(
+      cond.wait_for(lock, std::chrono::seconds(2), [&]() {return seqs.size() >= want.size();}));
+  }
+  EXPECT_EQ(seqs, std::vector<uint8_t>(want.begin(), want.end()));
+
+  sender->close();
+  receiver->close();
+  ::unlink(key_path.c_str());
+}
+
+TEST(SIGNING, old_signed_frame_rejected_when_rx_timestamp_follows_clock)
+{
+  const std::array<uint8_t, 32> key {0x39, 0x39, 0x39, 0x39, 0x39, 0x39, 0x39, 0x39,
+    0x39, 0x39, 0x39, 0x39, 0x39, 0x39, 0x39, 0x39, 0x39, 0x39, 0x39, 0x39, 0x39, 0x39, 0x39, 0x39,
+    0x39, 0x39, 0x39, 0x39, 0x39, 0x39, 0x39, 0x39};
+  std::mutex mutex;
+  std::condition_variable cond;
+  auto got = false;
+  auto framing = Framing::incomplete;
+
+  auto receiver = std::make_shared<MAVConnUDP>(42, 200, "0.0.0.0", 45134);
+  receiver->setup_signing(key, true, 1, 1U);
+  receiver->connect(
+    [&](const mavlink_message_t *, const Framing msg_framing) {
+      std::lock_guard<std::mutex> lock(mutex);
+      framing = msg_framing;
+      got = true;
+      cond.notify_all();
+    });
+
+  auto hb = test_heartbeat();
+  mavlink::mavlink_message_t out {};
+  mavlink::MsgMap map(out);
+  hb.serialize(map);
+  const auto & mi = hb.get_message_info();
+  mavlink::mavlink_signing_t signing {};
+  std::memcpy(signing.secret_key, key.data(), key.size());
+  signing.flags = MAVLINK_SIGNING_FLAG_SIGN_OUTGOING;
+  signing.link_id = 9;
+  signing.timestamp = 2;
+  mavlink::mavlink_status_t status {};
+  status.signing = &signing;
+  mavlink::mavlink_finalize_message_buffer(
+    &out, 7, 1, &status, mi.min_length, mi.length, mi.crc_extra);
+
+  RawUDP raw;
+  raw.send_to(45134, frame_bytes(out));
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    ASSERT_TRUE(cond.wait_for(lock, std::chrono::seconds(2), [&]() {return got;}));
+  }
+  EXPECT_EQ(framing, Framing::bad_signature);
+
+  receiver->close();
+}
+
+TEST(SIGNING, received_signed_timestamp_raises_tx_timestamp)
+{
+  const std::array<uint8_t, 32> key {0x49, 0x49, 0x49, 0x49, 0x49, 0x49, 0x49, 0x49,
+    0x49, 0x49, 0x49, 0x49, 0x49, 0x49, 0x49, 0x49, 0x49, 0x49, 0x49, 0x49, 0x49, 0x49, 0x49, 0x49,
+    0x49, 0x49, 0x49, 0x49, 0x49, 0x49, 0x49, 0x49};
+  const std::string key_path = write_temp_key("floor", key_to_hex(key));
+  constexpr uint16_t port = 45135;
+
+  RawUDP peer;
+  std::mutex mutex;
+  std::condition_variable cond;
+  int rx_ok = 0;
+  auto link = MAVConnInterface::open_url_no_connect(
+    "udp://127.0.0.1:" + std::to_string(port) + "@" + peer.endpoint() +
+    "/?signing_key=" + key_path + "&signing_link_id=1");
+  link->connect(
+    [&](const mavlink_message_t *, const Framing framing) {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (framing == Framing::ok) {
+        rx_ok++;
+      }
+      cond.notify_all();
+    });
+
+  auto receive_frame = [&peer]() {
+      std::vector<uint8_t> bytes;
+      wait_until([&]() {
+        peer.drain(bytes);
+        return !bytes.empty();
+      });
+      return bytes;
+    };
+  auto signed_timestamp = [](const std::vector<uint8_t> & bytes) {
+      uint64_t timestamp = 0;
+      const size_t offset = 10 + bytes[1] + 2 + 1;
+      std::memcpy(&timestamp, bytes.data() + offset, 6);
+      return timestamp;
+    };
+
+  send_heartbeat(link.get());
+  const auto first = receive_frame();
+  ASSERT_GE(first.size(), 25u);
+  const auto future_timestamp = signed_timestamp(first) + 100000000ULL;
+
+  auto hb = test_heartbeat();
+  mavlink::mavlink_message_t incoming {};
+  mavlink::MsgMap map(incoming);
+  hb.serialize(map);
+  const auto & mi = hb.get_message_info();
+  mavlink::mavlink_signing_t signing {};
+  std::memcpy(signing.secret_key, key.data(), key.size());
+  signing.flags = MAVLINK_SIGNING_FLAG_SIGN_OUTGOING;
+  signing.link_id = 7;
+  signing.timestamp = future_timestamp;
+  mavlink::mavlink_status_t status {};
+  status.signing = &signing;
+  mavlink::mavlink_finalize_message_buffer(
+    &incoming, 9, 1, &status, mi.min_length, mi.length, mi.crc_extra);
+  peer.send_to(port, frame_bytes(incoming));
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    ASSERT_TRUE(cond.wait_for(lock, std::chrono::seconds(2), [&]() {return rx_ok >= 1;}));
+  }
+
+  send_heartbeat(link.get());
+  const auto second = receive_frame();
+  ASSERT_GE(second.size(), 25u);
+  EXPECT_GE(signed_timestamp(second), future_timestamp);
+
+  link->close();
   ::unlink(key_path.c_str());
 }
 

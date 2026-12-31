@@ -251,6 +251,7 @@ void MAVConnUDP::enqueue(PeerId peer, Args && ... args)
   bool start_chain = false;
   {
     std::lock_guard<std::mutex> lock(mutex);
+    prepare_signing_send();
 
     size_t first_target = 0;
 

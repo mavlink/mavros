@@ -78,15 +78,17 @@ struct MsgBuffer
       }
 
       mavlink::mavlink_message_t out = *msg;
+      mavlink::mavlink_status_t tx_status = *status;
+      tx_status.current_tx_seq = out.seq;
 #ifdef MAVLINK_IFLAG_TARGET32
       const uint32_t target_sysid =
         (out.incompat_flags & MAVLINK_IFLAG_TARGET32) ? out.target_sysid : 0;
       mavlink::mavlink_finalize_message_buffer_target(
-        &out, out.sysid, out.compid, status,
+        &out, out.sysid, out.compid, &tx_status,
         entry->min_msg_len, out.len, entry->crc_extra, target_sysid);
 #else
       mavlink::mavlink_finalize_message_buffer(
-        &out, out.sysid, out.compid, status,
+        &out, out.sysid, out.compid, &tx_status,
         entry->min_msg_len, out.len, entry->crc_extra);
 #endif
       len = mavlink::mavlink_msg_to_send_buffer(data, &out);

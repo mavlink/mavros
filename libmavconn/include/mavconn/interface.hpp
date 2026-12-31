@@ -448,6 +448,9 @@ protected:
     return &m_tx_status;
   }
 
+  //! Advance outgoing signing timestamp; call with the link Tx mutex held.
+  void prepare_signing_send();
+
   inline mavlink::mavlink_message_t * get_buffer_p()
   {
     return &m_buffer;
@@ -513,6 +516,8 @@ private:
 
   static uint64_t default_signing_timestamp();
   void apply_signing_config(bool sign_outgoing, uint8_t link_id, uint64_t timestamp);
+  void refresh_rx_signing_timestamp();
+  void record_signing_rx_timestamp();
   //! Give an accepted client its own copy of this link's signing state.
   void copy_signing_to(MAVConnInterface & target) const;
 
@@ -525,6 +530,7 @@ private:
   mavlink::mavlink_signing_t m_tx_signing;
   mavlink::mavlink_signing_streams_t m_rx_signing_streams;
   bool signing_enabled;
+  std::atomic<uint64_t> m_rx_signing_timestamp_floor;
 
   std::atomic<size_t> tx_total_bytes, rx_total_bytes;
   std::atomic<size_t> tx_dropped_msgs;

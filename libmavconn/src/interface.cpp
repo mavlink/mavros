@@ -27,6 +27,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "encoding.hpp"
 #include "mavconn/console_bridge_compat.hpp"
 #include "mavconn/interface.hpp"
 #include "mavconn/msgbuffer.hpp"
@@ -59,6 +60,7 @@ MAVConnInterface::MAVConnInterface(uint8_t system_id, uint8_t component_id)
   m_tx_signing{},
   m_rx_signing_streams{},
   signing_enabled(false),
+  m_rx_signing_timestamp_floor{0},
   tx_total_bytes(0),
   rx_total_bytes(0),
   tx_dropped_msgs(0),
@@ -134,6 +136,7 @@ void MAVConnInterface::parse_buffer(
   assert(bufsize >= bytes_received);
 
   iostat_rx_add(bytes_received);
+  refresh_rx_signing_timestamp();
   for (; bytes_received > 0; bytes_received--) {
     auto c = *buf++;
 
@@ -142,6 +145,11 @@ void MAVConnInterface::parse_buffer(
         &message, &m_rx_status));
 
     if (msg_received != Framing::incomplete) {
+      if (msg_received == Framing::ok &&
+        (message.incompat_flags & MAVLINK_IFLAG_SIGNED))
+      {
+        record_signing_rx_timestamp();
+      }
       log_recv(pfx, message, msg_received);
       emit_message(PEER_ANY, &message, msg_received);
     }
@@ -181,6 +189,7 @@ void MAVConnInterface::parse_buffer(
   // Signing is configured per link, the parser state only borrows it.
   parser.status.signing = m_rx_parse_status.signing;
   parser.status.signing_streams = m_rx_parse_status.signing_streams;
+  refresh_rx_signing_timestamp();
 
   for (; bytes_received > 0; bytes_received--) {
     auto c = *buf++;
@@ -191,6 +200,11 @@ void MAVConnInterface::parse_buffer(
 
     if (msg_received == Framing::incomplete) {
       continue;
+    }
+    if (msg_received == Framing::ok &&
+      (message.incompat_flags & MAVLINK_IFLAG_SIGNED))
+    {
+      record_signing_rx_timestamp();
     }
 
     if (unproven && msg_received == Framing::ok) {
@@ -317,6 +331,48 @@ uint64_t MAVConnInterface::default_signing_timestamp()
   return static_cast<uint64_t>(delta_us / 10);
 }
 
+void MAVConnInterface::prepare_signing_send()
+{
+  if (!signing_enabled) {
+    return;
+  }
+  auto timestamp = m_tx_signing.timestamp;
+  const auto now = default_signing_timestamp();
+  if (now > timestamp) {
+    timestamp = now;
+  }
+  const auto floor = m_rx_signing_timestamp_floor.load(std::memory_order_relaxed);
+  if (floor > timestamp) {
+    timestamp = floor;
+  }
+  m_tx_signing.timestamp = timestamp;
+}
+
+void MAVConnInterface::refresh_rx_signing_timestamp()
+{
+  if (!signing_enabled) {
+    return;
+  }
+  const auto now = default_signing_timestamp();
+  if (now > m_rx_signing.timestamp) {
+    m_rx_signing.timestamp = now;
+  }
+}
+
+void MAVConnInterface::record_signing_rx_timestamp()
+{
+  if (!signing_enabled) {
+    return;
+  }
+  const auto timestamp = m_rx_signing.timestamp;
+  auto floor = m_rx_signing_timestamp_floor.load(std::memory_order_relaxed);
+  while (timestamp > floor &&
+    !m_rx_signing_timestamp_floor.compare_exchange_weak(
+      floor, timestamp, std::memory_order_relaxed))
+  {
+  }
+}
+
 void MAVConnInterface::apply_signing_config(bool sign_outgoing, uint8_t link_id, uint64_t timestamp)
 {
   // Signing requires MAVLink v2; never fall back to unsigned v1 output.
@@ -335,6 +391,7 @@ void MAVConnInterface::apply_signing_config(bool sign_outgoing, uint8_t link_id,
   m_rx_signing.last_status = mavlink::MAVLINK_SIGNING_STATUS_NONE;
 
   m_rx_signing_streams = {};
+  m_rx_signing_timestamp_floor.store(0, std::memory_order_relaxed);
 
   m_tx_status.signing = &m_tx_signing;
   m_rx_parse_status.signing = &m_rx_signing;
@@ -363,6 +420,7 @@ void MAVConnInterface::disable_signing()
   m_tx_signing = {};
   m_rx_signing = {};
   m_rx_signing_streams = {};
+  m_rx_signing_timestamp_floor.store(0, std::memory_order_relaxed);
 
   m_tx_status.signing = nullptr;
   m_tx_status.signing_streams = nullptr;
@@ -470,6 +528,17 @@ static void url_parse_host(
 
 using QueryArgs = std::map<std::string, std::string>;
 
+static std::optional<bool> parse_bool(const std::string & value)
+{
+  if (value == "on" || value == "true" || value == "1") {
+    return true;
+  }
+  if (value == "off" || value == "false" || value == "0") {
+    return false;
+  }
+  return std::nullopt;
+}
+
 /**
  * Parse ?ids=sid,cid[&key=value...]
  *
@@ -541,13 +610,12 @@ static void url_parse_query(
     } else if (signing && name == "signing_link_id") {
       signing->link_id = parse_uint8_value(value, "signing_link_id");
     } else if (signing && name == "accept_unsigned") {
-      if (value == "on") {
-        signing->accept_unsigned = true;
-      } else if (value == "off") {
-        signing->accept_unsigned = false;
-      } else {
-        throw DeviceError("url", "accept_unsigned= should be 'on' or 'off'");
+      const auto parsed = parse_bool(value);
+      if (!parsed) {
+        throw DeviceError(
+          "url", "accept_unsigned= should be a boolean ('on' or 'off')");
       }
+      signing->accept_unsigned = *parsed;
     } else if (args) {
       (*args)[name] = value;
     } else {
@@ -600,11 +668,8 @@ static size_t url_parse_batch(QueryArgs & args)
   const std::string value = it->second;
   args.erase(it);
 
-  if (value == "on" || value == "true" || value == "1") {
-    return MAVConnUDP::MAX_BATCH_SIZE;
-  }
-  if (value == "off" || value == "false" || value == "0") {
-    return 0;
+  if (const auto parsed = parse_bool(value)) {
+    return *parsed ? MAVConnUDP::MAX_BATCH_SIZE : 0;
   }
 
   size_t pos = 0;
@@ -672,37 +737,22 @@ static std::array<uint8_t, 32> load_signing_key(const std::string & path)
     throw DeviceError("signing_key", "cannot read key file '" + path + "'");
   }
 
-  auto is_space = [](unsigned char c) {return !std::isspace(c);};
-  auto first = std::find_if(content.begin(), content.end(), is_space);
-  auto last = std::find_if(content.rbegin(), content.rend(), is_space).base();
+  auto not_space = [](unsigned char c) {return !std::isspace(c);};
+  auto first = std::find_if(content.begin(), content.end(), not_space);
+  auto last = std::find_if(content.rbegin(), content.rend(), not_space).base();
   if (first >= last) {
     throw DeviceError(
       "signing_key", "key file '" + path + "' must contain 64 hex characters");
   }
-  const std::string hex(first, last);
-  if (hex.size() != 64) {
+
+  const auto first_pos = static_cast<size_t>(first - content.begin());
+  const auto hex_len = static_cast<size_t>(last - first);
+  std::array<uint8_t, 32> key {};
+  if (!hex_decode(
+      std::string_view(content.data() + first_pos, hex_len), key.data(), key.size()))
+  {
     throw DeviceError(
       "signing_key", "key file '" + path + "' must contain 64 hex characters");
-  }
-
-  auto nibble = [&path](char c) -> uint8_t {
-      if (c >= '0' && c <= '9') {
-        return static_cast<uint8_t>(c - '0');
-      }
-      if (c >= 'a' && c <= 'f') {
-        return static_cast<uint8_t>(c - 'a' + 10);
-      }
-      if (c >= 'A' && c <= 'F') {
-        return static_cast<uint8_t>(c - 'A' + 10);
-      }
-      throw DeviceError(
-        "signing_key", "key file '" + path + "' must contain 64 hex characters");
-    };
-
-  std::array<uint8_t, 32> key {};
-  for (size_t i = 0; i < key.size(); i++) {
-    key[i] = static_cast<uint8_t>(
-      (nibble(hex[2 * i]) << 4) | nibble(hex[2 * i + 1]));
   }
   return key;
 }
@@ -725,6 +775,9 @@ static MAVConnInterface::Ptr apply_signing_options(
     merged.accept_unsigned = url_options.accept_unsigned;
   }
   if (!merged.key_file) {
+    if (url_options.link_id || url_options.accept_unsigned) {
+      throw DeviceError("url", "signing_link_id and accept_unsigned require signing_key");
+    }
     return ptr;
   }
 

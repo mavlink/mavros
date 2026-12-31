@@ -930,6 +930,7 @@ void MAVConnTCPClient::enqueue(Args && ... args)
   bool drop_client = false;
   {
     std::lock_guard<std::mutex> lock(mutex);
+    prepare_signing_send();
 
 #if defined(__unix__) || defined(__APPLE__)
     // Fast path: nothing is waiting and there is no TLS layer, so the message
