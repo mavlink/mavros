@@ -188,7 +188,7 @@ its contents.
 |--------------|---------|
 | `signing_key=file` | path to the key file |
 | `signing_link_id=0..255` | link id in outgoing signatures, default `0` |
-| `accept_unsigned=on|off` | accept valid-CRC unsigned frames, default `off` |
+| `accept_unsigned` | accept valid-CRC unsigned frames; takes `on`/`true`/`1` or `off`/`false`/`0`, default `off` |
 
 A link that sets `signing_link_id` or `accept_unsigned` without a key from the
 URL or Router defaults is rejected. A link with no signing options stays

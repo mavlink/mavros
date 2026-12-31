@@ -13,10 +13,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 namespace mavconn
 {
+
+//! Encode bytes as base64
+std::string base64_encode(const uint8_t * data, size_t len);
 
 //! false on wrong length or a non-hex character
 bool hex_decode(std::string_view hex, uint8_t * out, size_t out_len);

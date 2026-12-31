@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "encoding.hpp"
 #include "ws.hpp"
 
 namespace mavconn
@@ -31,29 +32,6 @@ namespace ws
 {
 
 static constexpr auto GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-
-std::string base64_encode(const uint8_t * data, size_t len)
-{
-  static constexpr char tbl[] =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-  std::string out;
-  out.reserve((len + 2) / 3 * 4);
-
-  for (size_t i = 0; i < len; i += 3) {
-    const uint32_t b0 = data[i];
-    const uint32_t b1 = (i + 1 < len) ? data[i + 1] : 0;
-    const uint32_t b2 = (i + 2 < len) ? data[i + 2] : 0;
-    const uint32_t v = (b0 << 16) | (b1 << 8) | b2;
-
-    out.push_back(tbl[(v >> 18) & 0x3f]);
-    out.push_back(tbl[(v >> 12) & 0x3f]);
-    out.push_back((i + 1 < len) ? tbl[(v >> 6) & 0x3f] : '=');
-    out.push_back((i + 2 < len) ? tbl[v & 0x3f] : '=');
-  }
-
-  return out;
-}
 
 static inline uint32_t rol(uint32_t v, unsigned bits)
 {

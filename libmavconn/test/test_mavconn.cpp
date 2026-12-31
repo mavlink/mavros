@@ -41,9 +41,7 @@
 #include "mavconn/tcp.hpp"
 #include "mavconn/thread_utils.hpp"
 #include "mavconn/udp.hpp"
-#if __has_include("../src/encoding.hpp")
 #include "../src/encoding.hpp"
-#endif
 #include "../src/stream.hpp"
 #include "../src/ws.hpp"
 
@@ -1169,9 +1167,9 @@ TEST(WS, handshake_key)
   // the example of RFC 6455, section 1.3
   EXPECT_EQ(ws::accept_key("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
 
-  EXPECT_EQ(ws::base64_encode(reinterpret_cast<const uint8_t *>("f"), 1), "Zg==");
-  EXPECT_EQ(ws::base64_encode(reinterpret_cast<const uint8_t *>("fo"), 2), "Zm8=");
-  EXPECT_EQ(ws::base64_encode(reinterpret_cast<const uint8_t *>("foo"), 3), "Zm9v");
+  EXPECT_EQ(base64_encode(reinterpret_cast<const uint8_t *>("f"), 1), "Zg==");
+  EXPECT_EQ(base64_encode(reinterpret_cast<const uint8_t *>("fo"), 2), "Zm8=");
+  EXPECT_EQ(base64_encode(reinterpret_cast<const uint8_t *>("foo"), 3), "Zm9v");
   EXPECT_EQ(ws::make_key().size(), 24u);
   EXPECT_NE(ws::make_key(), ws::make_key());
 }
@@ -2128,7 +2126,6 @@ static std::vector<uint8_t> frame_bytes(const mavlink_message_t & msg)
   return bytes;
 }
 
-#if __has_include("../src/encoding.hpp")
 TEST(ENCODING, hex_decode)
 {
   std::array<uint8_t, 4> out {};
@@ -2143,7 +2140,6 @@ TEST(ENCODING, hex_decode)
   EXPECT_FALSE(hex_decode("00aAfF10", nullptr, out.size()));
   EXPECT_TRUE(hex_decode("", nullptr, 0));
 }
-#endif
 
 static mavlink::common::msg::HEARTBEAT test_heartbeat()
 {
@@ -2365,7 +2361,6 @@ TEST(SIGNING, url_options_validate_query_and_key_files)
     "&signing_link_id=255&accept_unsigned=off");
   boundary->close();
 
-#if __has_include("../src/encoding.hpp")
   SigningOptions no_key_defaults;
   no_key_defaults.link_id = 5;
   no_key_defaults.accept_unsigned = true;
@@ -2390,7 +2385,6 @@ TEST(SIGNING, url_options_validate_query_and_key_files)
     "udp://127.0.0.1:45125@/?signing_key=" + valid_path + "&accept_unsigned=false");
   EXPECT_TRUE(falsy->is_signing_enabled());
   falsy->close();
-#endif
 
   EXPECT_THROW(
     {
