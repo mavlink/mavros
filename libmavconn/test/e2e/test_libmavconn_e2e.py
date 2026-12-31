@@ -18,6 +18,7 @@ without pip stays green.
 """
 
 import ctypes
+import datetime
 import importlib.util
 import os
 import socket
@@ -115,6 +116,13 @@ FRAMING_BAD_SIGNATURE = 3
 
 # A deterministic test signing key.
 TEST_KEY = bytes(range(32))
+
+
+def _signing_timestamp():
+    """Return current MAVLink signing timestamp (10 us since 2015-01-01 UTC)."""
+    epoch = datetime.datetime(2015, 1, 1, tzinfo=datetime.timezone.utc)
+    delta = datetime.datetime.now(datetime.timezone.utc) - epoch
+    return int(delta.total_seconds() * 100000)
 
 
 def _mav(src_system=42, src_component=200, signing=None):
@@ -289,20 +297,20 @@ def test_rx_sys_status_from_pymavlink(link):
 
 def test_tx_signed_heartbeat_verified_by_pymavlink(link):
     shim, handle, bind_port, remote_sock, remote_port = link
+    timestamp = _signing_timestamp()
 
     key = (ctypes.c_uint8 * 32)(*TEST_KEY)
-    rc = shim.mavconn_setup_signing(handle, key, 1, 7, 1000)  # link_id=7, ts=1000
+    rc = shim.mavconn_setup_signing(handle, key, 1, 7, timestamp)
     assert rc == 0
 
     rc = shim.mavconn_send_heartbeat(handle, 18, 8, 192, 0, 4)
     assert rc == 0
 
-    # pymavlink verifier with the same key; its own clock only needs the
-    # timestamp window to accept a new stream.
+    # pymavlink verifier with the same key and a current clock.
     verifier = _mav()
     verifier.signing.secret_key = TEST_KEY
     verifier.signing.sign_outgoing = False
-    verifier.signing.timestamp = 1000
+    verifier.signing.timestamp = _signing_timestamp()
 
     data, msgs = _recv_parsed(remote_sock, verifier)
     # signed v2 frame: incompat_flags has the SIGNED bit set.
@@ -314,15 +322,16 @@ def test_tx_signed_heartbeat_verified_by_pymavlink(link):
 
 def test_rx_signed_heartbeat_from_pymavlink(link):
     shim, handle, bind_port, remote_sock, remote_port = link
+    timestamp = _signing_timestamp()
 
     key = (ctypes.c_uint8 * 32)(*TEST_KEY)
-    rc = shim.mavconn_setup_signing(handle, key, 1, 3, 1000)
+    rc = shim.mavconn_setup_signing(handle, key, 1, 3, timestamp)
     assert rc == 0
 
     sender = _mav(
         src_system=9,
         src_component=10,
-        signing={"key": TEST_KEY, "link_id": 3, "timestamp": 1000},
+        signing={"key": TEST_KEY, "link_id": 3, "timestamp": timestamp},
     )
     msg = _pack_heartbeat(
         sender, type=18, autopilot=8, base_mode=192, custom_mode=0, system_status=4
@@ -343,9 +352,10 @@ def test_rx_signed_heartbeat_from_pymavlink(link):
 
 def test_rx_bad_signature_rejected(link):
     shim, handle, bind_port, remote_sock, remote_port = link
+    timestamp = _signing_timestamp()
 
     key = (ctypes.c_uint8 * 32)(*TEST_KEY)
-    rc = shim.mavconn_setup_signing(handle, key, 1, 3, 1000)
+    rc = shim.mavconn_setup_signing(handle, key, 1, 3, timestamp)
     assert rc == 0
 
     # Sender signs with a *different* key.
@@ -353,7 +363,7 @@ def test_rx_bad_signature_rejected(link):
     sender = _mav(
         src_system=9,
         src_component=10,
-        signing={"key": bad_key, "link_id": 3, "timestamp": 1000},
+        signing={"key": bad_key, "link_id": 3, "timestamp": timestamp},
     )
     msg = _pack_heartbeat(
         sender, type=18, autopilot=8, base_mode=192, custom_mode=0, system_status=4

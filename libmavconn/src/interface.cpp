@@ -15,8 +15,11 @@
  * @{
  */
 
+#include <algorithm>
 #include <cassert>
+#include <cctype>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <memory>
@@ -24,6 +27,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "encoding.hpp"
 #include "mavconn/console_bridge_compat.hpp"
 #include "mavconn/interface.hpp"
 #include "mavconn/msgbuffer.hpp"
@@ -56,6 +60,7 @@ MAVConnInterface::MAVConnInterface(uint8_t system_id, uint8_t component_id)
   m_tx_signing{},
   m_rx_signing_streams{},
   signing_enabled(false),
+  m_rx_signing_timestamp_floor{0},
   tx_total_bytes(0),
   rx_total_bytes(0),
   tx_dropped_msgs(0),
@@ -131,6 +136,7 @@ void MAVConnInterface::parse_buffer(
   assert(bufsize >= bytes_received);
 
   iostat_rx_add(bytes_received);
+  refresh_rx_signing_timestamp();
   for (; bytes_received > 0; bytes_received--) {
     auto c = *buf++;
 
@@ -139,6 +145,11 @@ void MAVConnInterface::parse_buffer(
         &message, &m_rx_status));
 
     if (msg_received != Framing::incomplete) {
+      if (msg_received == Framing::ok &&
+        (message.incompat_flags & MAVLINK_IFLAG_SIGNED))
+      {
+        record_signing_rx_timestamp();
+      }
       log_recv(pfx, message, msg_received);
       emit_message(PEER_ANY, &message, msg_received);
     }
@@ -178,6 +189,7 @@ void MAVConnInterface::parse_buffer(
   // Signing is configured per link, the parser state only borrows it.
   parser.status.signing = m_rx_parse_status.signing;
   parser.status.signing_streams = m_rx_parse_status.signing_streams;
+  refresh_rx_signing_timestamp();
 
   for (; bytes_received > 0; bytes_received--) {
     auto c = *buf++;
@@ -188,6 +200,11 @@ void MAVConnInterface::parse_buffer(
 
     if (msg_received == Framing::incomplete) {
       continue;
+    }
+    if (msg_received == Framing::ok &&
+      (message.incompat_flags & MAVLINK_IFLAG_SIGNED))
+    {
+      record_signing_rx_timestamp();
     }
 
     if (unproven && msg_received == Framing::ok) {
@@ -255,8 +272,8 @@ void MAVConnInterface::send_message_to_ignore_drop(
     send_message_to(peer, msg);
   } catch (std::length_error & e) {
     CONSOLE_BRIDGE_logError(
-      PFX "%zu: DROPPED Message-Id %u [%u bytes] IGNORING ERROR: TX queue overflow",
-      conn_id, msg->msgid, msg->len);
+      PFX "%zu: DROPPED Message-Id %u [%u bytes] IGNORING ERROR: %s",
+      conn_id, msg->msgid, msg->len, e.what());
   }
 }
 
@@ -275,6 +292,11 @@ void MAVConnInterface::send_message_ignore_drop(const mavlink::Message & msg, ui
 
 void MAVConnInterface::set_protocol_version(Protocol pver)
 {
+  if (pver == Protocol::V10 && signing_enabled) {
+    CONSOLE_BRIDGE_logError(
+      PFX "%zu: MAVLink v1.0 cannot be used with signing, keeping v2.0", conn_id);
+    return;
+  }
   if (pver == Protocol::V10) {
     m_tx_status.flags |= MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
     m_rx_status.flags |= MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
@@ -309,8 +331,55 @@ uint64_t MAVConnInterface::default_signing_timestamp()
   return static_cast<uint64_t>(delta_us / 10);
 }
 
+void MAVConnInterface::prepare_signing_send()
+{
+  if (!signing_enabled) {
+    return;
+  }
+  auto timestamp = m_tx_signing.timestamp;
+  const auto now = default_signing_timestamp();
+  if (now > timestamp) {
+    timestamp = now;
+  }
+  const auto floor = m_rx_signing_timestamp_floor.load(std::memory_order_relaxed);
+  if (floor > timestamp) {
+    timestamp = floor;
+  }
+  m_tx_signing.timestamp = timestamp;
+}
+
+void MAVConnInterface::refresh_rx_signing_timestamp()
+{
+  if (!signing_enabled) {
+    return;
+  }
+  const auto now = default_signing_timestamp();
+  if (now > m_rx_signing.timestamp) {
+    m_rx_signing.timestamp = now;
+  }
+}
+
+void MAVConnInterface::record_signing_rx_timestamp()
+{
+  if (!signing_enabled) {
+    return;
+  }
+  const auto timestamp = m_rx_signing.timestamp;
+  auto floor = m_rx_signing_timestamp_floor.load(std::memory_order_relaxed);
+  while (timestamp > floor &&
+    !m_rx_signing_timestamp_floor.compare_exchange_weak(
+      floor, timestamp, std::memory_order_relaxed))
+  {
+  }
+}
+
 void MAVConnInterface::apply_signing_config(bool sign_outgoing, uint8_t link_id, uint64_t timestamp)
 {
+  // Signing requires MAVLink v2; never fall back to unsigned v1 output.
+  m_tx_status.flags &= ~MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
+  m_rx_status.flags &= ~MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
+  m_rx_parse_status.flags &= ~MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
+
   m_tx_signing.flags = sign_outgoing ? MAVLINK_SIGNING_FLAG_SIGN_OUTGOING : 0;
   m_tx_signing.link_id = link_id;
   m_tx_signing.timestamp = timestamp;
@@ -322,6 +391,7 @@ void MAVConnInterface::apply_signing_config(bool sign_outgoing, uint8_t link_id,
   m_rx_signing.last_status = mavlink::MAVLINK_SIGNING_STATUS_NONE;
 
   m_rx_signing_streams = {};
+  m_rx_signing_timestamp_floor.store(0, std::memory_order_relaxed);
 
   m_tx_status.signing = &m_tx_signing;
   m_rx_parse_status.signing = &m_rx_signing;
@@ -350,6 +420,7 @@ void MAVConnInterface::disable_signing()
   m_tx_signing = {};
   m_rx_signing = {};
   m_rx_signing_streams = {};
+  m_rx_signing_timestamp_floor.store(0, std::memory_order_relaxed);
 
   m_tx_status.signing = nullptr;
   m_tx_status.signing_streams = nullptr;
@@ -365,6 +436,21 @@ void MAVConnInterface::set_accept_unsigned_callback(mavlink::mavlink_accept_unsi
 {
   m_tx_signing.accept_unsigned_callback = cb;
   m_rx_signing.accept_unsigned_callback = cb;
+}
+
+void MAVConnInterface::copy_signing_to(MAVConnInterface & target) const
+{
+  if (!signing_enabled) {
+    return;
+  }
+
+  std::array<uint8_t, 32> key {};
+  std::memcpy(key.data(), m_tx_signing.secret_key, key.size());
+  const bool sign_outgoing =
+    (m_tx_signing.flags & MAVLINK_SIGNING_FLAG_SIGN_OUTGOING) != 0;
+  // Fresh timestamp for the accepted client, its signing state is its own.
+  target.setup_signing(key, sign_outgoing, m_tx_signing.link_id);
+  target.set_accept_unsigned_callback(m_rx_signing.accept_unsigned_callback);
 }
 
 /**
@@ -442,15 +528,27 @@ static void url_parse_host(
 
 using QueryArgs = std::map<std::string, std::string>;
 
+static std::optional<bool> parse_bool(const std::string & value)
+{
+  if (value == "on" || value == "true" || value == "1") {
+    return true;
+  }
+  if (value == "off" || value == "false" || value == "0") {
+    return false;
+  }
+  return std::nullopt;
+}
+
 /**
  * Parse ?ids=sid,cid[&key=value...]
  *
- * @param[out] args  if given, receives the arguments other than ids.
- *                   Otherwise such arguments are reported as unknown.
+ * @param[out] args    if given, receives the arguments other than ids.
+ *                     Otherwise such arguments are reported as unknown.
+ * @param[out] signing if given, receives signing options from the query.
  */
 static void url_parse_query(
   const std::string & query, uint8_t & sysid, uint8_t & compid,
-  QueryArgs * args = nullptr)
+  QueryArgs * args = nullptr, SigningOptions * signing = nullptr)
 {
   auto parse_uint8_value = [](const std::string & value, const char * field) {
       size_t pos = 0;
@@ -497,6 +595,27 @@ static void url_parse_query(
       compid = parse_uint8_value(value.substr(comma + 1), "component id");
 
       CONSOLE_BRIDGE_logDebug(PFX "URL: found system/component id = [%u, %u]", sysid, compid);
+    } else if (signing && name == "signing_key") {
+      if (value.empty()) {
+        throw DeviceError("url", "signing_key= requires a file path");
+      }
+      const bool looks_like_key = value.size() == 64 &&
+        std::all_of(value.begin(), value.end(), [](unsigned char c) {
+          return std::isxdigit(c) != 0;
+        });
+      if (looks_like_key) {
+        throw DeviceError("url", "signing_key= requires a file path, not key data");
+      }
+      signing->key_file = value;
+    } else if (signing && name == "signing_link_id") {
+      signing->link_id = parse_uint8_value(value, "signing_link_id");
+    } else if (signing && name == "accept_unsigned") {
+      const auto parsed = parse_bool(value);
+      if (!parsed) {
+        throw DeviceError(
+          "url", "accept_unsigned= should be a boolean ('on' or 'off')");
+      }
+      signing->accept_unsigned = *parsed;
     } else if (args) {
       (*args)[name] = value;
     } else {
@@ -549,11 +668,8 @@ static size_t url_parse_batch(QueryArgs & args)
   const std::string value = it->second;
   args.erase(it);
 
-  if (value == "on" || value == "true" || value == "1") {
-    return MAVConnUDP::MAX_BATCH_SIZE;
-  }
-  if (value == "off" || value == "false" || value == "0") {
-    return 0;
+  if (const auto parsed = parse_bool(value)) {
+    return *parsed ? MAVConnUDP::MAX_BATCH_SIZE : 0;
   }
 
   size_t pos = 0;
@@ -580,6 +696,97 @@ static void url_warn_unknown(const QueryArgs & args)
   for (const auto & kv : args) {
     CONSOLE_BRIDGE_logWarn(PFX "URL: unknown query argument: %s", kv.first.c_str());
   }
+}
+
+static bool accept_unsigned_strict(
+  const mavlink::mavlink_status_t * status, uint32_t msgid)
+{
+  // Only a genuinely unsigned frame with a good CRC: the parser also calls
+  // this callback for a frame with a bad signature.
+  if (!status || status->msg_received != static_cast<uint8_t>(Framing::ok)) {
+    return false;
+  }
+  // SiK radios inject RADIO_STATUS unsigned into the stream.
+  return msgid == mavlink::common::msg::RADIO_STATUS::MSG_ID;
+}
+
+static bool accept_unsigned_all(
+  const mavlink::mavlink_status_t * status, uint32_t msgid)
+{
+  (void)msgid;
+  return status && status->msg_received == static_cast<uint8_t>(Framing::ok);
+}
+
+static std::array<uint8_t, 32> load_signing_key(const std::string & path)
+{
+  std::ifstream file(path, std::ios::binary);
+  if (!file) {
+    throw DeviceError("signing_key", "cannot open key file '" + path + "'");
+  }
+
+  std::string content;
+  char chunk[256];
+  while (file) {
+    file.read(chunk, sizeof(chunk));
+    content.append(chunk, static_cast<size_t>(file.gcount()));
+    if (content.size() > 1024) {
+      break;
+    }
+  }
+  if (file.bad()) {
+    throw DeviceError("signing_key", "cannot read key file '" + path + "'");
+  }
+
+  auto not_space = [](unsigned char c) {return !std::isspace(c);};
+  auto first = std::find_if(content.begin(), content.end(), not_space);
+  auto last = std::find_if(content.rbegin(), content.rend(), not_space).base();
+  if (first >= last) {
+    throw DeviceError(
+      "signing_key", "key file '" + path + "' must contain 64 hex characters");
+  }
+
+  const auto first_pos = static_cast<size_t>(first - content.begin());
+  const auto hex_len = static_cast<size_t>(last - first);
+  std::array<uint8_t, 32> key {};
+  if (!hex_decode(
+      std::string_view(content.data() + first_pos, hex_len), key.data(), key.size()))
+  {
+    throw DeviceError(
+      "signing_key", "key file '" + path + "' must contain 64 hex characters");
+  }
+  return key;
+}
+
+static MAVConnInterface::Ptr apply_signing_options(
+  MAVConnInterface::Ptr ptr, const SigningOptions & defaults, const SigningOptions & url_options)
+{
+  if (!ptr) {
+    return ptr;
+  }
+
+  SigningOptions merged = defaults;
+  if (url_options.key_file) {
+    merged.key_file = url_options.key_file;
+  }
+  if (url_options.link_id) {
+    merged.link_id = url_options.link_id;
+  }
+  if (url_options.accept_unsigned) {
+    merged.accept_unsigned = url_options.accept_unsigned;
+  }
+  if (!merged.key_file) {
+    if (url_options.link_id || url_options.accept_unsigned) {
+      throw DeviceError("url", "signing_link_id and accept_unsigned require signing_key");
+    }
+    return ptr;
+  }
+
+  const auto key = load_signing_key(*merged.key_file);
+  ptr->setup_signing(key, true, merged.link_id.value_or(0));
+  ptr->set_accept_unsigned_callback(
+    merged.accept_unsigned.value_or(false) ?
+    accept_unsigned_all : accept_unsigned_strict);
+  return ptr;
 }
 
 /**
@@ -638,7 +845,8 @@ static TCPOptions url_parse_tcp_options(
 
 static MAVConnInterface::Ptr url_parse_serial(
   const std::string & path, const std::string & query,
-  uint8_t system_id, uint8_t component_id, bool hwflow, asio::io_context * shared_io)
+  uint8_t system_id, uint8_t component_id, bool hwflow, asio::io_context * shared_io,
+  SigningOptions & signing)
 {
   std::string file_path;
   int baudrate;
@@ -647,7 +855,7 @@ static MAVConnInterface::Ptr url_parse_serial(
   url_parse_host(
     path, file_path, baudrate, MAVConnSerial::DEFAULT_DEVICE,
     MAVConnSerial::DEFAULT_BAUDRATE, "baudrate", std::numeric_limits<int>::max());
-  url_parse_query(query, system_id, component_id);
+  url_parse_query(query, system_id, component_id, nullptr, &signing);
 
   return std::make_shared<MAVConnSerial>(
     system_id, component_id,
@@ -657,7 +865,7 @@ static MAVConnInterface::Ptr url_parse_serial(
 static MAVConnInterface::Ptr url_parse_udp(
   const std::string & hosts, const std::string & query,
   uint8_t system_id, uint8_t component_id, bool is_udpb, bool permanent_broadcast,
-  asio::io_context * shared_io)
+  asio::io_context * shared_io, SigningOptions & signing)
 {
   std::string bind_pair, remote_pair;
   std::string bind_host, remote_host;
@@ -678,7 +886,7 @@ static MAVConnInterface::Ptr url_parse_udp(
   url_parse_host(
     remote_pair, remote_host, remote_port, MAVConnUDP::DEFAULT_REMOTE_HOST,
     MAVConnUDP::DEFAULT_REMOTE_PORT);
-  url_parse_query(query, system_id, component_id, &args);
+  url_parse_query(query, system_id, component_id, &args, &signing);
   const auto max_peers = url_parse_max_peers(args, MAVConnUDP::DEFAULT_MAX_PEERS);
   const auto batch_size = url_parse_batch(args);
   url_warn_unknown(args);
@@ -698,7 +906,7 @@ static MAVConnInterface::Ptr url_parse_udp(
 static MAVConnInterface::Ptr url_parse_tcp_client(
   const std::string & host, const std::string & path, const std::string & query,
   uint8_t system_id, uint8_t component_id, bool websocket, bool tls,
-  asio::io_context * shared_io)
+  asio::io_context * shared_io, SigningOptions & signing)
 {
   std::string server_host;
   int server_port;
@@ -707,7 +915,7 @@ static MAVConnInterface::Ptr url_parse_tcp_client(
   // tcp://localhost:5760
   // wss://example.org:5760/mavlink?ca=/etc/mavros/ca.pem
   url_parse_host(host, server_host, server_port, "localhost", 5760);
-  url_parse_query(query, system_id, component_id, &args);
+  url_parse_query(query, system_id, component_id, &args, &signing);
   const auto options = url_parse_tcp_options(websocket, tls, false, path, args);
 
   return std::make_shared<MAVConnTCPClient>(
@@ -718,7 +926,7 @@ static MAVConnInterface::Ptr url_parse_tcp_client(
 static MAVConnInterface::Ptr url_parse_tcp_server(
   const std::string & host, const std::string & query,
   uint8_t system_id, uint8_t component_id, bool websocket, bool tls,
-  asio::io_context * shared_io)
+  asio::io_context * shared_io, SigningOptions & signing)
 {
   std::string bind_host;
   int bind_port;
@@ -727,7 +935,7 @@ static MAVConnInterface::Ptr url_parse_tcp_server(
   // tcp-l://0.0.0.0:5760
   // wss-l://0.0.0.0:5760/?cert=/etc/mavros/cert.pem&key=/etc/mavros/key.pem
   url_parse_host(host, bind_host, bind_port, "0.0.0.0", 5760);
-  url_parse_query(query, system_id, component_id, &args);
+  url_parse_query(query, system_id, component_id, &args, &signing);
   const auto options = url_parse_tcp_options(websocket, tls, true, "", args);
 
   return std::make_shared<MAVConnTCPServer>(
@@ -739,7 +947,8 @@ MAVConnInterface::Ptr MAVConnInterface::open_url_no_connect(
   std::string url,
   uint8_t system_id,
   uint8_t component_id,
-  asio::io_context * shared_io)
+  asio::io_context * shared_io,
+  const SigningOptions & signing_defaults)
 {
   /* Based on code found here:
    * http://stackoverflow.com/questions/2616011/easy-way-to-parse-a-url-in-c-cross-platform
@@ -750,6 +959,7 @@ MAVConnInterface::Ptr MAVConnInterface::open_url_no_connect(
   std::string host;
   std::string path;
   std::string query;
+  SigningOptions url_signing;
 
   auto proto_it = std::search(
     url.begin(), url.end(),
@@ -757,7 +967,9 @@ MAVConnInterface::Ptr MAVConnInterface::open_url_no_connect(
   if (proto_it == url.end()) {
     // looks like file path
     CONSOLE_BRIDGE_logDebug(PFX "URL: %s: looks like file path", url.c_str());
-    return url_parse_serial(url, "", system_id, component_id, false, shared_io);
+    return apply_signing_options(
+      url_parse_serial(url, "", system_id, component_id, false, shared_io, url_signing),
+      signing_defaults, url_signing);
   }
 
   // copy protocol
@@ -792,28 +1004,33 @@ MAVConnInterface::Ptr MAVConnInterface::open_url_no_connect(
   MAVConnInterface::Ptr interface_ptr;
 
   if (proto == "udp") {
-    interface_ptr = url_parse_udp(host, query, system_id, component_id, false, false, shared_io);
+    interface_ptr = url_parse_udp(
+      host, query, system_id, component_id, false, false, shared_io, url_signing);
   } else if (proto == "udp-b") {
-    interface_ptr = url_parse_udp(host, query, system_id, component_id, true, false, shared_io);
+    interface_ptr = url_parse_udp(
+      host, query, system_id, component_id, true, false, shared_io, url_signing);
   } else if (proto == "udp-pb") {
-    interface_ptr = url_parse_udp(host, query, system_id, component_id, true, true, shared_io);
+    interface_ptr = url_parse_udp(
+      host, query, system_id, component_id, true, true, shared_io, url_signing);
   } else if (proto == "tcp" || proto == "ws" || proto == "wss") {
     interface_ptr = url_parse_tcp_client(
       host, path, query, system_id, component_id,
-      proto != "tcp", proto == "wss", shared_io);
+      proto != "tcp", proto == "wss", shared_io, url_signing);
   } else if (proto == "tcp-l" || proto == "ws-l" || proto == "wss-l") {
     interface_ptr = url_parse_tcp_server(
       host, query, system_id, component_id,
-      proto != "tcp-l", proto == "wss-l", shared_io);
+      proto != "tcp-l", proto == "wss-l", shared_io, url_signing);
   } else if (proto == "serial") {
-    interface_ptr = url_parse_serial(path, query, system_id, component_id, false, shared_io);
+    interface_ptr = url_parse_serial(
+      path, query, system_id, component_id, false, shared_io, url_signing);
   } else if (proto == "serial-hwfc") {
-    interface_ptr = url_parse_serial(path, query, system_id, component_id, true, shared_io);
+    interface_ptr = url_parse_serial(
+      path, query, system_id, component_id, true, shared_io, url_signing);
   } else {
     throw DeviceError("url", "Unknown URL type");
   }
 
-  return interface_ptr;
+  return apply_signing_options(interface_ptr, signing_defaults, url_signing);
 }
 
 MAVConnInterface::Ptr MAVConnInterface::open_url(

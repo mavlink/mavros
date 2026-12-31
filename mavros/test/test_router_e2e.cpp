@@ -25,6 +25,8 @@
 
 #include <gtest/gtest.h>
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -34,6 +36,7 @@
 #include <future>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -93,6 +96,136 @@ static uint8_t frame_sysid(const uint8_t * wire)
     return wire[3];
   }
   return 0;
+}
+
+static std::array<uint8_t, 32> make_signing_key(uint8_t seed)
+{
+  std::array<uint8_t, 32> key{};
+  for (size_t i = 0; i < key.size(); i++) {
+    key[i] = static_cast<uint8_t>(seed + i);
+  }
+  return key;
+}
+
+static std::string signing_key_hex(const std::array<uint8_t, 32> & key)
+{
+  static constexpr char digits[] = "0123456789abcdef";
+  std::string hex;
+  hex.reserve(key.size() * 2);
+  for (const auto byte : key) {
+    hex.push_back(digits[byte >> 4]);
+    hex.push_back(digits[byte & 0x0f]);
+  }
+  return hex;
+}
+
+static std::string write_signing_key_file(
+  const std::string & tag, const std::array<uint8_t, 32> & key)
+{
+  std::string tmpl = "/tmp/mavros-router-signing-" + tag + "-XXXXXX";
+  std::vector<char> path(tmpl.begin(), tmpl.end());
+  path.push_back('\0');
+  const int fd = ::mkstemp(path.data());
+  if (fd < 0) {
+    throw std::runtime_error("mkstemp failed");
+  }
+  const std::string hex = signing_key_hex(key);
+  const auto written = ::write(fd, hex.data(), hex.size());
+  ::close(fd);
+  if (written != static_cast<ssize_t>(hex.size())) {
+    ::unlink(path.data());
+    throw std::runtime_error("write key file failed");
+  }
+  return std::string(path.data());
+}
+
+static uint64_t signing_timestamp_now()
+{
+  constexpr auto mavlink_signing_epoch = std::chrono::sys_days {
+    std::chrono::year(2015) / std::chrono::January / 1};
+  auto now = std::chrono::system_clock::now();
+  if (now < mavlink_signing_epoch) {
+    now = mavlink_signing_epoch;
+  }
+  return static_cast<uint64_t>(
+    std::chrono::duration_cast<std::chrono::microseconds>(
+      now - mavlink_signing_epoch).count() / 10);
+}
+
+template<typename M>
+static size_t build_signed_frame(
+  const M & msg, uint8_t sysid, uint8_t compid,
+  const std::array<uint8_t, 32> & key, uint8_t link_id,
+  uint64_t timestamp, uint8_t * wire)
+{
+  mavlink::mavlink_message_t mmsg{};
+  mavlink::MsgMap mmap(mmsg);
+  mmsg.sysid = sysid;
+  mmsg.compid = compid;
+  msg.serialize(mmap);
+
+  mavlink::mavlink_status_t status{};
+  mavlink::mavlink_signing_t signing{};
+  std::memcpy(signing.secret_key, key.data(), key.size());
+  signing.flags = MAVLINK_SIGNING_FLAG_SIGN_OUTGOING;
+  signing.link_id = link_id;
+  signing.timestamp = timestamp;
+  status.signing = &signing;
+
+  const auto & mi = msg.get_message_info();
+  mavlink::mavlink_finalize_message_buffer(
+    &mmsg, sysid, compid, &status, mi.min_length, mi.length, mi.crc_extra);
+  return mavlink::mavlink_msg_to_send_buffer(wire, &mmsg);
+}
+
+static bool parse_signed_frame(
+  const std::vector<uint8_t> & frame, const std::array<uint8_t, 32> & key,
+  uint8_t expected_link_id, mavlink::mavlink_message_t & out)
+{
+  mavlink::mavlink_status_t status{};
+  mavlink::mavlink_signing_t signing{};
+  mavlink::mavlink_signing_streams_t streams{};
+  std::memcpy(signing.secret_key, key.data(), key.size());
+  signing.link_id = expected_link_id;
+  signing.timestamp = signing_timestamp_now();
+  status.signing = &signing;
+  status.signing_streams = &streams;
+
+  mavlink::mavlink_message_t rx{};
+  mavlink::mavlink_message_t parsed{};
+  uint8_t framing = mavlink::MAVLINK_FRAMING_INCOMPLETE;
+  for (const auto byte : frame) {
+    framing = mavlink::mavlink_frame_char_buffer(
+      &rx, &status, byte, &parsed, nullptr);
+  }
+  if (framing != mavlink::MAVLINK_FRAMING_OK) {
+    return false;
+  }
+  if ((parsed.incompat_flags & MAVLINK_IFLAG_SIGNED) == 0) {
+    return false;
+  }
+  if (parsed.signature[0] != expected_link_id) {
+    return false;
+  }
+  out = parsed;
+  return true;
+}
+
+static bool receive_udp(
+  asio::ip::udp::socket & socket, std::vector<uint8_t> & frame,
+  std::chrono::milliseconds timeout = std::chrono::seconds(2))
+{
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (socket.available() > 0) {
+      frame.resize(512);
+      const size_t n = socket.receive(asio::buffer(frame));
+      frame.resize(n);
+      return n > 0;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return false;
 }
 
 class E2ERouter : public ::testing::Test
@@ -581,6 +714,203 @@ TEST_F(E2ERouter, uas_broadcast_reaches_gcs_and_fcus)
     EXPECT_EQ(fcu_rx[f], UAS_COUNT) << "FCU" << f + 1;
   }
   stop_spinner();
+}
+
+// A forwarded frame is signed for a signed destination link; bad signatures
+// and bad CRCs never reach it.
+TEST_F(E2ERouter, router_forwards_between_unsigned_and_signed_links)
+{
+  const auto key = make_signing_key(0x40);
+  const std::string key_path = write_signing_key_file("fwd", key);
+  const int fcu_b = udp_base() + 400;
+  const int fcu_r = udp_base() + 410;
+  const int gcs_b = udp_base() + 420;
+  const int gcs_r = udp_base() + 430;
+
+  rclcpp::NodeOptions opts;
+  opts.use_intra_process_comms(true);
+  auto router = std::make_shared<Router>(opts, "e2e_router");
+  auto results = router->set_parameters({
+        rclcpp::Parameter(
+          "fcu_urls", std::vector<std::string>{
+          format(
+            "udp://127.0.0.1:%d@127.0.0.1:%d?signing_key=%s&signing_link_id=7",
+            fcu_b, fcu_r, key_path.c_str())}),
+        rclcpp::Parameter(
+          "gcs_urls", std::vector<std::string>{
+          format("udp://127.0.0.1:%d@127.0.0.1:%d", gcs_b, gcs_r)}),
+  });
+  ASSERT_FALSE(results.empty());
+  for (const auto & result : results) {
+    ASSERT_TRUE(result.successful) << result.reason;
+  }
+  exec_->add_node(router);
+  routers_.push_back(router);
+  start_spinner(router, 2);
+
+  auto fcu = make_sender(fcu_r, fcu_b);
+  auto gcs = make_sender(gcs_r, gcs_b);
+  auto drain_socket = [](asio::ip::udp::socket & s) {
+      uint8_t buf[512];
+      while (s.available() > 0) {
+        s.receive(asio::buffer(buf));
+      }
+    };
+
+  mavlink::minimal::msg::HEARTBEAT hb{};
+  hb.type = 2;
+  hb.autopilot = 3;
+  hb.base_mode = 80;
+  hb.system_status = 2;
+
+  // Unsigned GCS -> Router -> signed FCU.
+  uint8_t wire[512];
+  auto len = build_frame(hb, 250, 1, wire);
+  gcs.send(asio::buffer(wire, len));
+  std::vector<uint8_t> frame;
+  ASSERT_TRUE(receive_udp(fcu, frame)) << "signed FCU did not get the frame";
+  mavlink::mavlink_message_t parsed{};
+  ASSERT_TRUE(parse_signed_frame(frame, key, 7, parsed));
+  EXPECT_EQ(parsed.sysid, 250u);
+  EXPECT_EQ(parsed.msgid, 0u);
+  EXPECT_EQ(parsed.signature[0], 7u);
+
+  // Signed FCU -> Router -> unsigned GCS.
+  uint8_t signed_wire[512];
+  auto signed_len = build_signed_frame(
+    hb, 1, 1, key, 9, signing_timestamp_now(), signed_wire);
+  fcu.send(asio::buffer(signed_wire, signed_len));
+  frame.clear();
+  ASSERT_TRUE(receive_udp(gcs, frame)) << "unsigned GCS did not get the frame";
+  parsed = {};
+  ASSERT_TRUE(parse_signed_frame(frame, key, 9, parsed));
+  EXPECT_EQ(parsed.sysid, 1u);
+  EXPECT_EQ(parsed.msgid, 0u);
+
+  // A bad signature is dropped at the signed source link.
+  drain_socket(gcs);
+  uint8_t bad_sig[512];
+  auto bad_sig_len = build_signed_frame(
+    hb, 1, 1, key, 9, signing_timestamp_now(), bad_sig);
+  bad_sig[bad_sig_len - 1] ^= 0xff;
+  fcu.send(asio::buffer(bad_sig, bad_sig_len));
+  frame.clear();
+  EXPECT_FALSE(receive_udp(gcs, frame, std::chrono::milliseconds(300)));
+
+  // An unsigned frame is rejected by the strict signed source link.
+  len = build_frame(hb, 1, 1, wire);
+  fcu.send(asio::buffer(wire, len));
+  frame.clear();
+  EXPECT_FALSE(receive_udp(gcs, frame, std::chrono::milliseconds(300)));
+
+  // A bad CRC on a signed source link is dropped as well.
+  bad_sig_len = build_signed_frame(
+    hb, 1, 1, key, 9, signing_timestamp_now(), bad_sig);
+  bad_sig[10 + bad_sig[1]] ^= 0xff;
+  fcu.send(asio::buffer(bad_sig, bad_sig_len));
+  frame.clear();
+  EXPECT_FALSE(receive_udp(gcs, frame, std::chrono::milliseconds(300)));
+
+  // A bad CRC from the unsigned link is never re-signed for the signed link.
+  drain_socket(fcu);
+  len = build_frame(hb, 250, 1, wire);
+  wire[10 + wire[1]] ^= 0xff;
+  gcs.send(asio::buffer(wire, len));
+  frame.clear();
+  EXPECT_FALSE(receive_udp(fcu, frame, std::chrono::milliseconds(300)));
+
+  stop_spinner();
+  ::unlink(key_path.c_str());
+}
+
+// Router parameters provide defaults for every link; URL options override
+// them field by field, including the key file, link id and accept_unsigned.
+TEST_F(E2ERouter, router_signing_parameters_and_url_overrides)
+{
+  const auto key_a = make_signing_key(0x10);
+  const auto key_b = make_signing_key(0x60);
+  const std::string key_a_path = write_signing_key_file("a", key_a);
+  const std::string key_b_path = write_signing_key_file("b", key_b);
+  const int fcu_b = udp_base() + 500;
+  const int fcu_r = udp_base() + 510;
+  const int gcs_b = udp_base() + 520;
+  const int gcs_r = udp_base() + 530;
+
+  rclcpp::NodeOptions opts;
+  opts.use_intra_process_comms(true);
+  auto router = std::make_shared<Router>(opts, "e2e_router");
+  auto results = router->set_parameters({
+        rclcpp::Parameter("signing_key", key_a_path),
+        rclcpp::Parameter("signing_link_id", int64_t(5)),
+        rclcpp::Parameter("accept_unsigned", true),
+        rclcpp::Parameter(
+          "fcu_urls", std::vector<std::string>{
+          format(
+            "udp://127.0.0.1:%d@127.0.0.1:%d"
+            "?signing_key=%s&signing_link_id=7&accept_unsigned=off",
+            fcu_b, fcu_r, key_b_path.c_str())}),
+        rclcpp::Parameter(
+          "gcs_urls", std::vector<std::string>{
+          format("udp://127.0.0.1:%d@127.0.0.1:%d", gcs_b, gcs_r)}),
+  });
+  ASSERT_FALSE(results.empty());
+  for (const auto & result : results) {
+    ASSERT_TRUE(result.successful) << result.reason;
+  }
+  exec_->add_node(router);
+  routers_.push_back(router);
+  start_spinner(router, 2);
+
+  EXPECT_EQ(router->get_parameter("signing_key").as_string(), key_a_path);
+  EXPECT_EQ(router->get_parameter("signing_link_id").as_int(), 5);
+  EXPECT_TRUE(router->get_parameter("accept_unsigned").as_bool());
+  auto bad_link_id = router->set_parameter(rclcpp::Parameter("signing_link_id", int64_t(256)));
+  EXPECT_FALSE(bad_link_id.successful);
+  EXPECT_EQ(router->get_parameter("signing_link_id").as_int(), 5);
+  EXPECT_TRUE(router->set_parameter(rclcpp::Parameter("signing_link_id", int64_t(255))).successful);
+  EXPECT_EQ(router->get_parameter("signing_link_id").as_int(), 255);
+  EXPECT_TRUE(router->set_parameter(rclcpp::Parameter("signing_link_id", int64_t(5))).successful);
+  EXPECT_EQ(router->get_parameter("signing_link_id").as_int(), 5);
+
+  auto fcu = make_sender(fcu_r, fcu_b);
+  auto gcs = make_sender(gcs_r, gcs_b);
+
+  mavlink::minimal::msg::HEARTBEAT hb{};
+  hb.type = 2;
+  hb.autopilot = 3;
+  hb.base_mode = 80;
+  hb.system_status = 2;
+  uint8_t wire[512];
+  std::vector<uint8_t> frame;
+  mavlink::mavlink_message_t parsed{};
+
+  // The default Router key is key_a: a GCS frame signed with key_b is rejected.
+  auto len = build_signed_frame(
+    hb, 250, 1, key_b, 9, signing_timestamp_now(), wire);
+  gcs.send(asio::buffer(wire, len));
+  EXPECT_FALSE(receive_udp(fcu, frame, std::chrono::milliseconds(300)));
+
+  // The URL overrides accept_unsigned=off for the FCU even though the Router
+  // parameter is true, so an unsigned FCU frame is not routed.
+  len = build_frame(hb, 1, 1, wire);
+  fcu.send(asio::buffer(wire, len));
+  frame.clear();
+  EXPECT_FALSE(receive_udp(gcs, frame, std::chrono::milliseconds(300)));
+
+  // A GCS frame signed with key_a is accepted and re-signed with key_b and
+  // link id 7 for the FCU.
+  len = build_signed_frame(hb, 250, 1, key_a, 9, signing_timestamp_now(), wire);
+  gcs.send(asio::buffer(wire, len));
+  frame.clear();
+  ASSERT_TRUE(receive_udp(fcu, frame));
+  ASSERT_TRUE(parse_signed_frame(frame, key_b, 7, parsed));
+  EXPECT_EQ(parsed.sysid, 250u);
+  EXPECT_EQ(parsed.msgid, 0u);
+  EXPECT_FALSE(parse_signed_frame(frame, key_a, 7, parsed));
+
+  stop_spinner();
+  ::unlink(key_a_path.c_str());
+  ::unlink(key_b_path.c_str());
 }
 
 }  // namespace router

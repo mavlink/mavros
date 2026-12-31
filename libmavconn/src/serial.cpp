@@ -212,10 +212,11 @@ void MAVConnSerial::send_message(const mavlink_message_t * message)
   bool start_chain = false;
   {
     std::lock_guard<std::mutex> lock(mutex);
+    prepare_signing_send();
 
     drop_oldest_if_full();
 
-    tx_q.emplace_back(message);
+    tx_q.emplace_back(message, get_status_p());
     if (!tx_in_progress) {
       tx_in_progress = true;
       start_chain = true;
@@ -239,6 +240,7 @@ void MAVConnSerial::send_message(const mavlink::Message & message, const uint8_t
   bool start_chain = false;
   {
     std::lock_guard<std::mutex> lock(mutex);
+    prepare_signing_send();
 
     drop_oldest_if_full();
 

@@ -67,6 +67,19 @@ enum class Protocol : uint8_t
 };
 
 /**
+ * @brief MAVLink v2 signing options from a connection URL or defaults.
+ *
+ * A missing field keeps the value from the other source: URL options override
+ * defaults field by field.
+ */
+struct SigningOptions
+{
+  std::optional<std::string> key_file;
+  std::optional<uint8_t> link_id;
+  std::optional<bool> accept_unsigned;
+};
+
+/**
  * @brief Identifies one remote party of a link.
  *
  * A link may talk to several peers: a TCP server to every accepted client, a
@@ -121,6 +134,11 @@ public:
   }
 
   static std::string msg_to_string(const char * description)
+  {
+    return description;
+  }
+
+  static std::string msg_to_string(const std::string & description)
   {
     return description;
   }
@@ -333,6 +351,12 @@ public:
   void set_protocol_version(Protocol pver);
   [[nodiscard]] Protocol get_protocol_version();
 
+  //! True when MAVLink v2 signing was configured on this link.
+  [[nodiscard]] bool is_signing_enabled() const
+  {
+    return signing_enabled;
+  }
+
   /**
    * @brief Enable MAVLink v2 packet signing for this connection.
    *
@@ -390,14 +414,17 @@ public:
   /**
    * @brief version of open_url() which do not perform connect()
    *
-   * @param[in] shared_io optional external io_context. If provided, caller owns
-   *                      its execution/threading lifecycle.
+   * @param[in] shared_io        optional external io_context. If provided, caller owns
+   *                             its execution/threading lifecycle.
+   * @param[in] signing_defaults signing options used when the URL does not set
+   *                             them; URL options override them field by field.
    */
   [[nodiscard]] static Ptr open_url_no_connect(
     std::string url,
     uint8_t system_id = 1,
     uint8_t component_id = MAV_COMP_ID_UDP_BRIDGE,
-    asio::io_context * shared_io = nullptr);
+    asio::io_context * shared_io = nullptr,
+    const SigningOptions & signing_defaults = SigningOptions());
 
   [[nodiscard]] static std::vector<std::string> get_known_dialects();
 
@@ -420,6 +447,9 @@ protected:
   {
     return &m_tx_status;
   }
+
+  //! Advance outgoing signing timestamp; call with the link Tx mutex held.
+  void prepare_signing_send();
 
   inline mavlink::mavlink_message_t * get_buffer_p()
   {
@@ -482,9 +512,14 @@ protected:
 
 private:
   friend const mavlink::mavlink_msg_entry_t * mavlink::mavlink_get_msg_entry(uint32_t msgid);
+  friend class MAVConnTCPServer;
 
   static uint64_t default_signing_timestamp();
   void apply_signing_config(bool sign_outgoing, uint8_t link_id, uint64_t timestamp);
+  void refresh_rx_signing_timestamp();
+  void record_signing_rx_timestamp();
+  //! Give an accepted client its own copy of this link's signing state.
+  void copy_signing_to(MAVConnInterface & target) const;
 
   mavlink::mavlink_status_t m_rx_parse_status;
   mavlink::mavlink_message_t m_buffer;
@@ -495,6 +530,7 @@ private:
   mavlink::mavlink_signing_t m_tx_signing;
   mavlink::mavlink_signing_streams_t m_rx_signing_streams;
   bool signing_enabled;
+  std::atomic<uint64_t> m_rx_signing_timestamp_floor;
 
   std::atomic<size_t> tx_total_bytes, rx_total_bytes;
   std::atomic<size_t> tx_dropped_msgs;

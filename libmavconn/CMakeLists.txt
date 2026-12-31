@@ -46,6 +46,7 @@ include_directories(
 ## Declare a cpp library
 add_library(mavconn SHARED
   ${CMAKE_CURRENT_BINARY_DIR}/generated/src/mavlink_helpers.cpp
+  src/encoding.cpp
   src/interface.cpp
   src/serial.cpp
   src/tcp.cpp

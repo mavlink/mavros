@@ -76,6 +76,9 @@ void Router::route_message(
         if (src->link_type == dest.ep->link_type) {
           continue;     // drop messages between same type FCU/GCS/UAS
         }
+        if (framing != Framing::ok && dest.ep->has_signing_enabled()) {
+          continue;     // a signed link must never re-sign a bad frame
+        }
         dest.ep->send_message_via(dest.tx, msg, framing, src->frame_id(), dest.peer);
         cnt++;
       }
@@ -471,9 +474,35 @@ rcl_interfaces::msg::SetParametersResult Router::on_set_parameters_cb(
       }
     };
 
+  // Signing defaults apply to links opened by this call, in any parameter order.
+  for (const auto & parameter : parameters) {
+    if (parameter.get_name() != "signing_link_id") {
+      continue;
+    }
+    const auto link_id = parameter.as_int();
+    if (link_id < 0 || link_id > 255) {
+      result.successful = false;
+      result.reason = "signing_link_id must be in range 0..255";
+      return result;
+    }
+  }
+  for (const auto & parameter : parameters) {
+    const auto name = parameter.get_name();
+    if (name == "signing_key") {
+      signing_key = parameter.as_string();
+    } else if (name == "signing_link_id") {
+      signing_link_id = static_cast<uint8_t>(parameter.as_int());
+    } else if (name == "accept_unsigned") {
+      accept_unsigned = parameter.as_bool();
+    }
+  }
+
   result.successful = true;
   for (const auto & parameter : parameters) {
     const auto name = parameter.get_name();
+    if (name == "signing_key" || name == "signing_link_id" || name == "accept_unsigned") {
+      continue;
+    }
     if (name == "fcu_urls") {
       update_endpoints(parameter, Type::fcu);
     } else if (name == "gcs_urls") {
@@ -628,6 +657,17 @@ void Endpoint::recv_message(const mavlink_message_t * msg, const Framing framing
   rcpputils::assert_true(msg, "msg not nullptr");
   // rcpputils::assert_true(this->parent, "parent not nullptr");
 
+  // Rejected frames are not routed: bad signatures never pass, and a bad CRC
+  // on a signing link may hide an unknown id or bad signature.
+  if (framing == Framing::bad_signature ||
+    (framing == Framing::bad_crc && this->has_signing_enabled()))
+  {
+    if (auto * nh = this->parent) {
+      nh->stat_msg_dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+    return;
+  }
+
   const addr_t sysid_addr = remote_key(peer, msg->sysid << 8);
   const addr_t sysid_compid_addr = remote_key(peer, (msg->sysid << 8) | msg->compid);
 
@@ -723,7 +763,8 @@ std::pair<bool, std::string> MAVConnEndpoint::open()
   try {
     auto weak_self = weak_from_this();
     auto new_link = mavconn::MAVConnInterface::open_url_no_connect(
-      this->url, 1, mavconn::MAV_COMP_ID_UDP_BRIDGE, nh->get_shared_io());
+      this->url, 1, mavconn::MAV_COMP_ID_UDP_BRIDGE, nh->get_shared_io(),
+      nh->get_signing_defaults());
 
     new_link->peer_message_received_cb =
       [weak_self](mavconn::PeerId peer, const mavlink_message_t * msg, const Framing framing) {
@@ -744,8 +785,6 @@ std::pair<bool, std::string> MAVConnEndpoint::open()
     // not necessary because router would not serialize mavlink::Message
     // but that is a good default
     new_link->set_protocol_version(mavconn::Protocol::V20);
-
-    // TODO(vooon): message signing?
 
     this->idle_peers.clear();
     // peer ids start over with the new link
@@ -780,24 +819,34 @@ void MAVConnEndpoint::close()
   this->forget_peers();
 }
 
+bool MAVConnEndpoint::has_signing_enabled()
+{
+  auto link_ = get_link();
+  return link_ && link_->is_signing_enabled();
+}
+
 void MAVConnEndpoint::send_message(
   const mavlink_message_t * msg, const Framing framing,
   const std::string & from_frame_id [[maybe_unused]], peer_t peer)
 {
-  (void)framing;
-
   if (auto link_ = get_link()) {
+    if (framing != Framing::ok && link_->is_signing_enabled()) {
+      return;
+    }
     link_->send_message_to_ignore_drop(peer, msg);
   }
 }
 
 void MAVConnEndpoint::send_message_via(
   const std::shared_ptr<void> & handle,
-  const mavlink_message_t * msg, const Framing framing [[maybe_unused]],
+  const mavlink_message_t * msg, const Framing framing,
   const std::string & from_frame_id [[maybe_unused]], peer_t peer)
 {
   // the handle is the link as tx_handle() gave it; none if it was closed then
   if (auto * link_ = static_cast<mavconn::MAVConnInterface *>(handle.get())) {
+    if (framing != Framing::ok && link_->is_signing_enabled()) {
+      return;
+    }
     link_->send_message_to_ignore_drop(peer, msg);
   }
 }

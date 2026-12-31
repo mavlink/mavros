@@ -765,8 +765,8 @@ TEST_F(TestRouter, endpoint_learns_remotes_per_peer)
   EXPECT_FALSE(has(remote_key(3, 0x0700)));
   EXPECT_FALSE(has(remote_key(3, 0x0707)));
   EXPECT_FALSE(has(remote_key(3, 0x0000)));
-  // they were routed all the same
-  EXPECT_EQ(size_t(6), get_stat_msg_routed(router));
+  // a bad signature never passes; the unsigned link still forwards bad CRC
+  EXPECT_EQ(size_t(5), get_stat_msg_routed(router));
 
   // stale sweep works on the keys: peer 4 keeps talking, peer 3 does not
   run_clear_stale_remote_addrs(router);
