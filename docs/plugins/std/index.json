@@ -1207,7 +1207,7 @@
         "message_name": "SCALED_IMU",
         "msg_id_expr": "mavlink::common::msg::SCALED_IMU::MSG_ID",
         "dialect": "common",
-        "line": 693,
+        "line": 695,
         "msg_id": 26
       },
       {
@@ -1234,7 +1234,7 @@
         "message_name": "SCALED_PRESSURE",
         "msg_id_expr": "mavlink::common::msg::SCALED_PRESSURE::MSG_ID",
         "dialect": "common",
-        "line": 759,
+        "line": 761,
         "msg_id": 29
       }
     ],
@@ -2532,7 +2532,7 @@
       {
         "name": "state",
         "type_name": "mavros_msgs::msg::State",
-        "line": 652,
+        "line": 653,
         "description": "Publish connection, armed and mode state (HEARTBEAT).",
         "qos": {
           "kind": "named",
@@ -2543,7 +2543,7 @@
       {
         "name": "extended_state",
         "type_name": "mavros_msgs::msg::ExtendedState",
-        "line": 655,
+        "line": 656,
         "description": "Publish VTOL and landed state (EXTENDED_SYS_STATE).",
         "qos": {
           "kind": "named",
@@ -2554,7 +2554,7 @@
       {
         "name": "sys_status",
         "type_name": "mavros_msgs::msg::SysStatus",
-        "line": 658,
+        "line": 659,
         "description": "Publish system and battery status (SYS_STATUS).",
         "qos": {
           "kind": "named",
@@ -2565,7 +2565,7 @@
       {
         "name": "estimator_status",
         "type_name": "mavros_msgs::msg::EstimatorStatus",
-        "line": 661,
+        "line": 662,
         "description": "Publish estimator status flags (ESTIMATOR_STATUS).",
         "qos": {
           "kind": "named",
@@ -2576,8 +2576,19 @@
       {
         "name": "battery",
         "type_name": "sensor_msgs::msg::BatteryState",
-        "line": 664,
+        "line": 665,
         "description": "Publish battery state (BATTERY_STATUS).",
+        "qos": {
+          "kind": "named",
+          "name": "SensorDataQoS",
+          "var": "sensor_qos"
+        }
+      },
+      {
+        "name": "battery_status",
+        "type_name": "mavros_msgs::msg::BatteryStatus",
+        "line": 667,
+        "description": "Publish supplemental battery telemetry.",
         "qos": {
           "kind": "named",
           "name": "SensorDataQoS",
@@ -2587,7 +2598,7 @@
       {
         "name": "statustext/recv",
         "type_name": "mavros_msgs::msg::StatusText",
-        "line": 667,
+        "line": 671,
         "description": "Publish status text received from the FCU (STATUSTEXT).",
         "qos": {
           "kind": "named",
@@ -2598,7 +2609,7 @@
       {
         "name": "status_event",
         "type_name": "mavros_msgs::msg::StatusEvent",
-        "line": 674,
+        "line": 678,
         "description": "Publish status events received from the FCU (EVENT).",
         "qos": {
           "kind": "named",
@@ -2611,7 +2622,7 @@
       {
         "name": "statustext/send",
         "type_name": "mavros_msgs::msg::StatusText",
-        "line": 670,
+        "line": 674,
         "description": "Send status text to the FCU (STATUSTEXT).",
         "qos": {
           "kind": "named",
@@ -2624,7 +2635,7 @@
       {
         "name": "set_mode",
         "type_name": "mavros_msgs::srv::SetMode",
-        "line": 694,
+        "line": 698,
         "description": "Change the flight mode (MAV_CMD_DO_SET_MODE / SET_MODE).",
         "qos": {
           "kind": "named",
@@ -2635,7 +2646,7 @@
       {
         "name": "set_stream_rate",
         "type_name": "mavros_msgs::srv::StreamRate",
-        "line": 700,
+        "line": 704,
         "description": "Set the stream rate of a MAVLink message (REQUEST_DATA_STREAM).",
         "qos": {
           "kind": "named",
@@ -2646,7 +2657,7 @@
       {
         "name": "set_message_interval",
         "type_name": "mavros_msgs::srv::MessageInterval",
-        "line": 706,
+        "line": 710,
         "description": "Set the interval of a MAVLink message (MAV_CMD_SET_MESSAGE_INTERVAL).",
         "qos": {
           "kind": "named",
@@ -2657,7 +2668,7 @@
       {
         "name": "vehicle_info_get",
         "type_name": "mavros_msgs::srv::VehicleInfoGet",
-        "line": 712,
+        "line": 716,
         "description": "Query information about the FCU and connected vehicles.",
         "qos": {
           "kind": "named",
@@ -2670,7 +2681,7 @@
       {
         "name": "cmd/command",
         "type_name": "mavros_msgs::srv::CommandLong",
-        "line": 690,
+        "line": 694,
         "description": "Client to send MAVLink commands to the command plugin (cmd/command).",
         "qos": {
           "kind": "named",
@@ -2683,35 +2694,35 @@
       {
         "name": "conn_timeout",
         "type_name": "double",
-        "line": 580,
+        "line": 581,
         "default_value": "10.0",
         "description": "Connection timeout in seconds before the link is considered lost."
       },
       {
         "name": "min_voltage",
         "type_name": "",
-        "line": 591,
+        "line": 592,
         "default_value": "std::vector<double>({10.0})",
         "description": "Minimum battery voltage per battery instance before a warning is raised."
       },
       {
         "name": "disable_diag",
         "type_name": "bool",
-        "line": 600,
+        "line": 601,
         "default_value": "false",
         "description": "Disable publishing diagnostic updates."
       },
       {
         "name": "heartbeat_mav_type",
         "type_name": "",
-        "line": 621,
+        "line": 622,
         "default_value": "utils::enum_to_name(\n        conn_heartbeat_mav_type)",
         "description": "MAV type of the heartbeat sent by the GCS."
       },
       {
         "name": "heartbeat_rate",
         "type_name": "double",
-        "line": 628,
+        "line": 629,
         "default_value": "1.0",
         "description": "Rate (Hz) at which the GCS heartbeat is sent to the FCU."
       }
@@ -2723,7 +2734,7 @@
         "message_name": "HEARTBEAT",
         "msg_id_expr": "mavlink::minimal::msg::HEARTBEAT::MSG_ID",
         "dialect": "minimal",
-        "line": 1006,
+        "line": 1011,
         "msg_id": 0
       },
       {
@@ -2732,7 +2743,7 @@
         "message_name": "SYS_STATUS",
         "msg_id_expr": "mavlink::common::msg::SYS_STATUS::MSG_ID",
         "dialect": "common",
-        "line": 1076,
+        "line": 1081,
         "msg_id": 1
       },
       {
@@ -2741,7 +2752,7 @@
         "message_name": "STATUSTEXT",
         "msg_id_expr": "mavlink::common::msg::STATUSTEXT::MSG_ID",
         "dialect": "common",
-        "line": 1151,
+        "line": 1156,
         "msg_id": 253
       },
       {
@@ -2750,7 +2761,7 @@
         "message_name": "EVENT",
         "msg_id_expr": "mavlink::common::msg::EVENT::MSG_ID",
         "dialect": "common",
-        "line": 1167,
+        "line": 1172,
         "msg_id": 410
       },
       {
@@ -2759,7 +2770,7 @@
         "message_name": "MEMINFO",
         "msg_id_expr": "mavlink::ardupilotmega::msg::MEMINFO::MSG_ID",
         "dialect": "ardupilotmega",
-        "line": 1188,
+        "line": 1193,
         "msg_id": 152
       },
       {
@@ -2768,7 +2779,7 @@
         "message_name": "HWSTATUS",
         "msg_id_expr": "mavlink::ardupilotmega::msg::HWSTATUS::MSG_ID",
         "dialect": "ardupilotmega",
-        "line": 1196,
+        "line": 1201,
         "msg_id": 165
       },
       {
@@ -2777,7 +2788,7 @@
         "message_name": "AUTOPILOT_VERSION",
         "msg_id_expr": "mavlink::standard::msg::AUTOPILOT_VERSION::MSG_ID",
         "dialect": "standard",
-        "line": 1204,
+        "line": 1209,
         "msg_id": 148
       },
       {
@@ -2786,7 +2797,7 @@
         "message_name": "EXTENDED_SYS_STATE",
         "msg_id_expr": "mavlink::common::msg::EXTENDED_SYS_STATE::MSG_ID",
         "dialect": "common",
-        "line": 1063,
+        "line": 1068,
         "msg_id": 245
       },
       {
@@ -2795,7 +2806,7 @@
         "message_name": "BATTERY_STATUS",
         "msg_id_expr": "mavlink::common::msg::BATTERY_STATUS::MSG_ID",
         "dialect": "common",
-        "line": 1247,
+        "line": 1252,
         "msg_id": 147
       },
       {
@@ -2804,7 +2815,7 @@
         "message_name": "ESTIMATOR_STATUS",
         "msg_id_expr": "mavlink::common::msg::ESTIMATOR_STATUS::MSG_ID",
         "dialect": "common",
-        "line": 1376,
+        "line": 1413,
         "msg_id": 230
       }
     ],
@@ -2815,7 +2826,7 @@
         "message_name": "HEARTBEAT",
         "msg_id_expr": "mavlink::minimal::msg::HEARTBEAT::MSG_ID",
         "dialect": "minimal",
-        "line": 1444,
+        "line": 1481,
         "msg_id": 0
       },
       {
@@ -2824,7 +2835,7 @@
         "message_name": "REQUEST_DATA_STREAM",
         "msg_id_expr": "mavlink::common::msg::REQUEST_DATA_STREAM::MSG_ID",
         "dialect": "common",
-        "line": 1569,
+        "line": 1606,
         "msg_id": 66
       },
       {
@@ -2833,7 +2844,7 @@
         "message_name": "SET_MODE",
         "msg_id_expr": "mavlink::common::msg::SET_MODE::MSG_ID",
         "dialect": "common",
-        "line": 1657,
+        "line": 1694,
         "msg_id": 11
       },
       {
@@ -2842,7 +2853,7 @@
         "message_name": "STATUSTEXT",
         "msg_id_expr": "mavlink::common::msg::STATUSTEXT::MSG_ID",
         "dialect": "common",
-        "line": 1553,
+        "line": 1590,
         "msg_id": 253
       }
     ]
