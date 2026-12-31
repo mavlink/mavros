@@ -293,6 +293,7 @@ if(BUILD_TESTING)
     mavros_extras_add_plugin_test(mavros-extras-plugin-esc-status test/test_esc_status.cpp)
     mavros_extras_add_plugin_test(mavros-extras-plugin-mount-control
       test/test_mount_control.cpp)
+    mavros_extras_add_plugin_test(mavros-extras-plugin-fake-gps test/test_fake_gps.cpp)
     mavros_extras_add_plugin_test(mavros-extras-plugin-debug-value
       test/test_debug_value.cpp)
     mavros_extras_add_plugin_test(mavros-extras-plugin-gimbal-control

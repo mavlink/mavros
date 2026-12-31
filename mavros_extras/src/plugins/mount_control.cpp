@@ -54,7 +54,7 @@ public:
   MountStatusDiag(const std::string & name, rclcpp::Clock::SharedPtr clock)
   : diagnostic_updater::DiagnosticTask(name),
     clock(std::move(clock)),
-    _last_orientation_update(0, 0),
+    _last_orientation_update(0, 0, RCL_ROS_TIME),
     _debounce_s(NAN),
     _roll_deg(NAN),
     _pitch_deg(NAN),

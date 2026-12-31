@@ -96,6 +96,45 @@ TEST_F(TestUAS, mount_control_matching_angles_have_zero_error)
   }
 }
 
+// Without any MOUNT_ORIENTATION the diagnostic has to report that, not throw.
+TEST_F(TestUAS, mount_control_without_orientation_is_stale)
+{
+  auto uas = create_uas();
+  uas->set_tgt(1, 1);
+  auto plugin = std::make_shared<mavros::extra_plugins::MountControlPlugin>(uas.get());
+  register_plugin(uas, plugin);
+  auto node = plugin->get_node();
+
+  auto diagnostics = mavros::uas::capture_topic<DiagnosticArray>(uas, "diagnostics", sink_subs_);
+  auto command_pub = node->create_publisher<MountControl>("~/command", 10);
+  add_node(uas);
+  add_node(node);
+  start_spin();
+  ASSERT_TRUE(mavros::uas::wait_connected(sink_subs_));
+  ASSERT_TRUE(mavros::uas::wait_matched(command_pub));
+
+  MountControl command;
+  command.mode = MountControl::MAV_MOUNT_MODE_MAVLINK_TARGETING;
+
+  // A single sample can be dropped on a busy runner, republish until the setpoint is stored.
+  auto level = DiagnosticStatus::OK;
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (level != DiagnosticStatus::STALE && std::chrono::steady_clock::now() < deadline) {
+    command_pub->publish(command);
+    std::this_thread::sleep_for(20ms);
+    ASSERT_NO_THROW(uas->diagnostic_updater.force_update());
+    const auto messages = diagnostics->snapshot();
+    for (const auto & msg : messages) {
+      for (const auto & status : msg.status) {
+        if (status.name.find("Mount") != std::string::npos) {
+          level = status.level;
+        }
+      }
+    }
+  }
+  EXPECT_EQ(level, DiagnosticStatus::STALE);
+}
+
 int main(int argc, char ** argv)
 {
   TestUAS::Init();
