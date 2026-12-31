@@ -51,29 +51,42 @@ namespace router
 {
 
 using id_t = uint32_t;
-using addr_t = uint32_t;
+using addr_t = uint64_t;
 using peer_t = mavconn::PeerId;
 
+constexpr addr_t make_addr(uint32_t sysid, uint8_t compid = 0)
+{
+  return (static_cast<addr_t>(sysid) << 16) | compid;
+}
+
+constexpr uint32_t addr_sysid(addr_t addr)
+{
+  return static_cast<uint32_t>((addr >> 16) & 0xffffffffULL);
+}
+
+constexpr uint8_t addr_compid(addr_t addr)
+{
+  return static_cast<uint8_t>(addr & 0xffULL);
+}
+
 /**
- * An endpoint may have several peers: clients of a TCP server, remotes of a
- * UDP socket. A remote address (sysid.compid) is remembered together with the
- * peer it was heard from: peer id in the high half of the key, address in the
- * low one. Peer 0 is the endpoint as a whole, so for single-peer endpoints
- * the key is just the address.
+ * Key layout in uint64_t:
+ *   [63:48] peer | [47:16] sysid | [15:8] reserved (0) | [7:0] compid
+ * Peer is kept on top so one peer's keys stay contiguous for max_remotes_per_peer.
  */
 constexpr addr_t remote_key(peer_t peer, addr_t addr)
 {
-  return (static_cast<addr_t>(peer) << 16) | (addr & 0xffff);
+  return (static_cast<addr_t>(peer) << 48) | (addr & 0x0000'ffff'ffff'ffffULL);
 }
 
 constexpr addr_t remote_addr(addr_t key)
 {
-  return key & 0xffff;
+  return key & 0x0000'ffff'ffff'ffffULL;
 }
 
 constexpr peer_t remote_peer(addr_t key)
 {
-  return static_cast<peer_t>(key >> 16);
+  return static_cast<peer_t>(key >> 48);
 }
 
 using mavconn::Framing;
@@ -142,12 +155,18 @@ public:
   // stale, which makes every slot miss once.
   static constexpr size_t SEEN_SLOTS = 64;
   std::array<std::atomic<uint64_t>, SEEN_SLOTS> seen_cache {};
-  std::atomic<uint32_t> seen_epoch {1};
+
+  static constexpr size_t seen_slot_index(uint64_t key)
+  {
+    return static_cast<size_t>((key ^ (key >> 16) ^ (key >> 48)) % SEEN_SLOTS);
+  }
 
   //! Call with remote_addrs_mutex held, after removing or staling addresses.
   void invalidate_seen()
   {
-    seen_epoch.fetch_add(1, std::memory_order_release);
+    for (auto & slot : seen_cache) {
+      slot.store(0, std::memory_order_release);
+    }
   }
 
   // "ep:<id>" string used as the Mavlink message frame_id in the hot path.
