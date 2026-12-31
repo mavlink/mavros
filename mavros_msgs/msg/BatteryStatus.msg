@@ -46,6 +46,9 @@ uint8 charge_state      # MAV_BATTERY_CHARGE_STATE
 uint8 mode              # MAV_BATTERY_MODE
 uint32 fault_bitmask    # MAV_BATTERY_FAULT flags
 
+# The reference point depends on the source. MAVLink BATTERY_STATUS does not specify it.
+# In BATTERY_STATUS_V2, charge is counted since power-on or, if
+# MAV_BATTERY_STATUS_FLAGS_CAPACITY_RELATIVE_TO_FULL is set, since the battery was full.
 float64 charge_consumed # Charge used in Ah, NaN if unknown
 float64 energy_consumed # Energy used in J, NaN if unknown
 float64 time_remaining  # Estimated remaining time in s, NaN if unknown

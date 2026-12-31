@@ -1289,13 +1289,15 @@ private:
       BatteryMsg::POWER_SUPPLY_STATUS_CHARGING : BatteryMsg::POWER_SUPPLY_STATUS_DISCHARGING;
 
     // BatteryState can report one health value. Prefer specific temperature
-    // faults over a generic cell failure; the companion retains every flag.
+    // faults over a generic failure; the companion retains every flag.
     batt_msg.power_supply_health = BatteryMsg::POWER_SUPPLY_HEALTH_UNKNOWN;
     if (bs.fault_bitmask & BatteryStatus::FAULT_OVER_TEMPERATURE) {
       batt_msg.power_supply_health = BatteryMsg::POWER_SUPPLY_HEALTH_OVERHEAT;
     } else if (bs.fault_bitmask & BatteryStatus::FAULT_UNDER_TEMPERATURE) {
       batt_msg.power_supply_health = BatteryMsg::POWER_SUPPLY_HEALTH_COLD;
-    } else if (bs.fault_bitmask & BatteryStatus::FAULT_CELL_FAIL) {
+    } else if ((bs.fault_bitmask & BatteryStatus::FAULT_CELL_FAIL) ||
+      bs.charge_state == BatteryStatus::CHARGE_STATE_FAILED)
+    {
       batt_msg.power_supply_health = BatteryMsg::POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
     }
 
