@@ -89,7 +89,7 @@ public:
   {
     enable_node_watch_parameters();
 
-    last_pos_time = rclcpp::Time(0.0);
+    last_pos_time = rclcpp::Time(0, 0, RCL_ROS_TIME);
 
     // general params
     //! GPS receiver id in GPS_INPUT messages.
