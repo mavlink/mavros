@@ -50,7 +50,6 @@ enum class Opcode : uint8_t
   pong = 0xA,
 };
 
-std::string base64_encode(const uint8_t * data, size_t len);
 std::array<uint8_t, 20> sha1(const std::string & data);
 
 //! Random Sec-WebSocket-Key.
