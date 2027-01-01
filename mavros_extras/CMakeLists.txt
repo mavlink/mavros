@@ -297,6 +297,13 @@ if(BUILD_TESTING)
       test/test_debug_value.cpp)
     mavros_extras_add_plugin_test(mavros-extras-plugin-gimbal-control
       test/test_gimbal_control.cpp)
+    mavros_extras_add_plugin_test(mavros-extras-plugin-distance-sensor
+      test/test_distance_sensor.cpp)
+    if(rclcpp_VERSION VERSION_GREATER_EQUAL 22.0.0)
+      target_link_libraries(mavros-extras-plugin-distance-sensor yaml-cpp::yaml-cpp)
+    else()
+      target_link_libraries(mavros-extras-plugin-distance-sensor yaml-cpp)
+    endif()
   else()
     message(STATUS "mavros test helpers not found, skipping mavros_extras plugin tests")
   endif()

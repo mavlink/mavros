@@ -430,8 +430,8 @@ DistanceSensorItem::DistanceSensorItem(
 
     // optional
     covariance = config["covariance"].as<int>(0);
-    horizontal_fov_ratio = config["horizontal_fov_ratio"].as<double>(0.0);
-    vertical_fov_ratio = config["vertical_fov_ratio"].as<double>(0.0);
+    horizontal_fov_ratio = config["horizontal_fov_ratio"].as<double>(1.0);
+    vertical_fov_ratio = config["vertical_fov_ratio"].as<double>(1.0);
     if (auto con = config["custom_orientation"];
       con && orientation == enum_value(MSO::ROTATION_CUSTOM))
     {
