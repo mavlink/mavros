@@ -262,7 +262,7 @@ public:
 
   mavlink_message_t convert_message(const mavlink::Message & msg, const uint16_t source = 0x0101)
   {
-    mavlink_message_t ret;
+    mavlink_message_t ret{};
     mavlink::MsgMap map(ret);
     ret.sysid = source >> 8;
     ret.compid = source & 0xFF;
