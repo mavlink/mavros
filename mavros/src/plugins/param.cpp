@@ -358,6 +358,23 @@ public:
     }
   }
 
+  /**
+   * Set the value requested for a classic parameter.
+   *
+   * The type of a known parameter is set by the device: an integer request
+   * for a REAL32 parameter is sent as that real value.
+   */
+  void set_requested_value(const rclcpp::ParameterValue & value)
+  {
+    if (!extended && param_value.get_type() == rclcpp::PARAMETER_DOUBLE &&
+      value.get_type() == rclcpp::PARAMETER_INTEGER)
+    {
+      param_value = rclcpp::ParameterValue(static_cast<double>(value.get<int64_t>()));
+    } else {
+      param_value = value;
+    }
+  }
+
   static const char * ext_type_name(uint8_t type)
   {
     switch (type) {
@@ -1957,7 +1974,7 @@ private:
       return;
     }
 
-    to_send.param_value = rclcpp::ParameterValue(req->value);
+    to_send.set_requested_value(rclcpp::ParameterValue(req->value));
     auto sres = send_param_set_and_wait(to_send);
     res->success = sres.success;
     res->value = sres.param.param_value.to_value_msg();
@@ -2035,7 +2052,7 @@ private:
         continue;
       }
 
-      to_send.param_value = rclcpp::ParameterValue(p.value);
+      to_send.set_requested_value(rclcpp::ParameterValue(p.value));
 
       // NOTE(vooon): It is possible to fill-in send list at once.
       //              But then it's hard to wait for each result.

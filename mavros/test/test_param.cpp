@@ -558,6 +558,69 @@ TEST_F(ParamFlowTest, set_success_double)
   EXPECT_DOUBLE_EQ(res->value.double_value, 3.5);
 }
 
+// Set flow: a known real parameter keeps its type for an integer request.
+TEST_F(ParamFlowTest, set_real_param_with_integer_value)
+{
+  inject(fcu_param_value("A_0", enum_value(MAV_PARAM_TYPE::REAL32), 1.0f, 0, 1));
+
+  auto set_client = client->create_client<ParamSetV2>("/test_mavros_uas/param/set");
+  ASSERT_TRUE(set_client->wait_for_service(5s));
+
+  for (int64_t value : {0, 5}) {
+    auto req = std::make_shared<ParamSetV2::Request>();
+    req->param_id = "A_0";
+    req->value.type = rcl_interfaces::msg::ParameterType::PARAMETER_INTEGER;
+    req->value.integer_value = value;
+    auto future = set_client->async_send_request(req);
+
+    auto sets = wait_requests(PARAM_SET::MSG_ID, 1);
+    ASSERT_EQ(sets.size(), 1u);
+    auto pset = decode<PARAM_SET>(sets.front());
+    EXPECT_EQ(mavlink::to_string(pset.param_id), "A_0");
+    EXPECT_EQ(pset.param_type, enum_value(MAV_PARAM_TYPE::REAL32));
+    EXPECT_FLOAT_EQ(pset.param_value, static_cast<float>(value));
+
+    inject(
+      fcu_param_value(
+        "A_0", enum_value(MAV_PARAM_TYPE::REAL32), static_cast<float>(value), 0, 1));
+    ASSERT_EQ(future.wait_for(5s), std::future_status::ready);
+    auto res = future.get();
+    ASSERT_NE(res, nullptr);
+    EXPECT_TRUE(res->success);
+    EXPECT_DOUBLE_EQ(res->value.double_value, static_cast<double>(value));
+
+    std::lock_guard<std::mutex> lock(requests_mutex);
+    out->clear();
+  }
+}
+
+// Set flow: the standard ROS parameter service maps an integer to a known real parameter.
+TEST_F(ParamFlowTest, set_parameters_real_param_with_integer_value)
+{
+  inject(fcu_param_value("A_0", enum_value(MAV_PARAM_TYPE::REAL32), 1.0f, 0, 1));
+
+  auto set_parameters = client->create_client<rcl_interfaces::srv::SetParameters>(
+    "/test_mavros_uas/param/set_parameters");
+  ASSERT_TRUE(set_parameters->wait_for_service(5s));
+  auto req = std::make_shared<rcl_interfaces::srv::SetParameters::Request>();
+  req->parameters.push_back(rclcpp::Parameter("A_0", 0).to_parameter_msg());
+  auto future = set_parameters->async_send_request(req);
+
+  auto sets = wait_requests(PARAM_SET::MSG_ID, 1);
+  ASSERT_EQ(sets.size(), 1u);
+  auto pset = decode<PARAM_SET>(sets.front());
+  EXPECT_EQ(mavlink::to_string(pset.param_id), "A_0");
+  EXPECT_EQ(pset.param_type, enum_value(MAV_PARAM_TYPE::REAL32));
+  EXPECT_FLOAT_EQ(pset.param_value, 0.0f);
+
+  inject(fcu_param_value("A_0", enum_value(MAV_PARAM_TYPE::REAL32), 0.0f, 0, 1));
+  ASSERT_EQ(future.wait_for(5s), std::future_status::ready);
+  auto res = future.get();
+  ASSERT_NE(res, nullptr);
+  ASSERT_EQ(res->results.size(), 1u);
+  EXPECT_TRUE(res->results[0].successful);
+}
+
 // Pull flow: FCU streams N params, pull reports them; get_parameters serves cache.
 TEST_F(ParamFlowTest, pull_and_get)
 {
