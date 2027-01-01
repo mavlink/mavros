@@ -462,15 +462,15 @@ wheels = [
 
 [[package]]
 name = "griffe-typingdoc"
-version = "0.3.2"
+version = "0.3.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "griffelib" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5a/73/6a6797593f158e9cc0c9fc03546fbb1c1760385eaa7882161152b7903eb3/griffe_typingdoc-0.3.2.tar.gz", hash = "sha256:fea17cbf0334a6b6140979dd0380763967617a64b5da5c9734821e9eae2eaf44", size = 33474, upload-time = "2026-10-06T09:09:42.425Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6e/f9/f0f029ccc4d7af0dc3c4c51b829e763c81aa77fcdcbc874d6165fdb1c3e3/griffe_typingdoc-0.3.3.tar.gz", hash = "sha256:02562a6a32bd4f2fc81cd32c1dddbc181ef446ef4e0012cb4083a72d6dd34876", size = 42633, upload-time = "2026-12-21T19:58:45.825Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/94/07/31babb8758e738bb6df674e2a0e76324c1a3290460dbe031dba6638744c3/griffe_typingdoc-0.3.2-py3-none-any.whl", hash = "sha256:098bd890cec250a775a8f8e5fd4f6872fa6d1994377469f3285ddbe179893d04", size = 13651, upload-time = "2026-10-06T09:09:41.165Z" },
+    { url = "https://files.pythonhosted.org/packages/17/9c/724a513310c010093d6f924a7299006bb75ac11a766519945d5837ad79a7/griffe_typingdoc-0.3.3-py3-none-any.whl", hash = "sha256:178275c5b87038b4ac20b6f8312e374f87b0ad93c27252bbe870a408d91f8d34", size = 17272, upload-time = "2026-12-21T19:58:44.461Z" },
 ]
 
 [[package]]
