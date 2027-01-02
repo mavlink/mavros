@@ -145,6 +145,7 @@ add_library(mavros_extras_plugins SHARED
   # [[[end]]] (sum: E3zv4+Yl1z)
 )
 target_link_libraries(mavros_extras_plugins PUBLIC
+  ${GeographicLib_LIBRARIES}
   ${geographic_msgs_TARGETS}
   ${geometry_msgs_TARGETS}
   ${mavros_msgs_TARGETS}
